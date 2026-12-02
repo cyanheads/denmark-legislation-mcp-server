@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 11:13:11
+Generated on: 2026-12-02 11:27:54
 
 ```text
 denmark-legislation-mcp-server/
@@ -25,6 +25,7 @@ denmark-legislation-mcp-server/
 │   └── settings.json
 ├── changelog/
 │   ├── 0.1.x/
+│   ├── 0.2.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
