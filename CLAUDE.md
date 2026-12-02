@@ -36,155 +36,94 @@
 
 ### Tool
 
+`dklaw_lookup_citation`, abridged from `src/mcp-server/tools/definitions/lookup-citation.tool.ts`:
+
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { citationLookupSchema, lookupCitations } from '../../../services/eli/resolve.js';
+import { requestContext } from '../../../services/retsinformation-http/source.js';
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
+const citationBatchSize = 25;
+
+export const lookupCitationTool = tool('dklaw_lookup_citation', {
+  title: 'Look up Danish legal citations',
+  description: 'Resolve Danish legal citations, ELI paths or URLs, accession numbers, and exact popular titles. …',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
+    citations: z
+      .array(z.string().refine((citation) => citation.trim().length > 0, 'Citation must not be blank.').describe('…'))
+      .min(1)
+      .describe('Ordered citation strings. Resolves the first 25 per call.'),
   }),
   output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
+    results: z.array(citationLookupSchema).describe('One resolution per processed citation, in input order.'),
+    remaining_citations: z.array(z.string().describe('Original citation string.')).optional().describe('…'),
+    batch_guidance: z.string().optional().describe('How to resolve the remaining citations.'),
   }),
-  auth: ['inventory:read'],
-
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
-  },
-
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
-});
-```
-
-### Resource
-
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
-
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
-
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
+  errors: [
+    { reason: 'source_rate_limited', code: JsonRpcErrorCode.RateLimited, thrownBy: 'service',
+      when: 'Retsinformation returned HTTP 429 after a retry.',
+      recovery: 'After the retry interval, repeat the call or use dklaw_list_reference for source coverage.' },
   ],
+  async handler(input, ctx) {
+    const results = await lookupCitations(
+      input.citations.slice(0, citationBatchSize),
+      requestContext(ctx.signal),
+    );
+    if (input.citations.length <= citationBatchSize) return { results };
+    return {
+      results,
+      remaining_citations: input.citations.slice(citationBatchSize),
+      batch_guidance: 'Call dklaw_lookup_citation again with remaining_citations as citations.',
+    };
+  },
+  // content[] and structuredContent must carry the same data; lint:mcp checks every output field renders.
+  format: (result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
 });
 ```
 
-### Server config
-
-```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
-});
-
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
-}
-```
-
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
-
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
+Every handler that reads Retsinformation opens one `requestContext(ctx.signal)`, a 45 s deadline shared by all of the call's source reads, and passes it to the services. Services throw with `data.reason` set, so each tool declares those reasons with `thrownBy: 'service'`. A document that doesn't resolve returns `found: false` with `reason` and `guidance` instead of throwing.
 
 ### Server identity and instructions
 
-`createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
+`src/index.ts`:
 
 ```ts
 await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
+  name: 'denmark-legislation-mcp-server',
+  title: 'denmark-legislation-mcp-server', // must equal the unscoped package name; lint:packaging enforces it
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
+  tools: [/* the eight dklaw_* definitions */],
+  sessionMode: 'stateless',
+  instructions: 'Search Retsinformation in Danish or resolve a citation, then pass its canonical ELI to … Kilde: Retsinformation (Civilstyrelsen). This server is independent of Civilstyrelsen.',
+  teardown: () => disposeSources(),
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+`description` is never set here: the framework serves the `package.json` description. `instructions` is server-level orientation sent on every `initialize`; keep the Retsinformation credit and the independence line in it. `usageReporting` names the receiver for opt-in usage reports, and nothing is sent unless the user sets `MCP_USAGE_REPORTING=true`.
 
 ### Session posture and shutdown
 
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
+`sessionMode: 'stateless'` declares the HTTP session posture in `src/`; a deployment's `MCP_SESSION_MODE` still wins when set. No tool calls `ctx.requestInput`, so nothing needs a stateful session; `.env.example`, the `Dockerfile`, and the README say `stateless` too. Keep all four in agreement.
 
-```ts
-await createApp({
-  sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
-});
-```
-
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
-
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+`teardown` calls `disposeSources()`, which aborts in-flight Retsinformation reads, disposes the website and harvest pacers, and invalidates the source caches. It runs after the transport stops and before the logger closes, on every shutdown path.
 
 ---
 
 ## Context
 
-Handlers receive a unified `ctx` object. Key properties:
+Handlers receive a unified `ctx` object. The properties this server uses, plus the logger:
 
 | Property | Description |
 |:---------|:------------|
-| `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. |
-| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). |
-| `ctx.requestInput` | Suspend and ask the caller for more input — `return ctx.requestInput({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`. Never returns; the handler is re-entered with the answers. Always present. |
-| `ctx.inputs` | The request's responses — `.accepted(key, schema)`, `.view(key)`, `.state()`, `.dropped` — limited to what the client declared (`elicitation` and its form/url modes, `sampling`, `roots`). Client-supplied: a consent gate trusts only a `ctx.state` record it stored when it asked, bound to the operation, caller, and target (see the `api-context` skill). |
-| `ctx.clientCapabilities` | What the client declared for this request, `undefined` when no view exists. Decides whether to ask for optional context (e.g. roots); never a reason to skip a consent prompt. |
-| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). |
-| `ctx.content` | Non-text content blocks — `.image(data, mimeType)`, `.audio(data, mimeType)`, or `ctx.content(block)` for a raw block. Prepended to `content[]` after `format()`; never enters `structuredContent`. |
-| `ctx.signal` | `AbortSignal` for cancellation. |
+| `ctx.signal` | `AbortSignal` for cancellation. Pass it to `requestContext()` so every source read stops with the call. |
+| `ctx.fail` | Throws a typed error for a reason declared in the tool's `errors[]` contract (see Errors). |
+| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). `dklaw_search_documents` uses it for `total`, `applied_filters`, and `notices`. |
+| `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. Never log source HTML or raw error bodies. |
 | `ctx.requestId` | Request ID — the one every log record of the call carries and its error envelope returns as `data.requestId`. |
-| `ctx.tenantId` | Tenant ID from JWT; `'default'` for stdio or HTTP with auth off. |
+
+The framework's full `ctx` surface (`ctx.state`, `ctx.requestInput`, `ctx.inputs`, `ctx.content`, …) is in `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md`.
 
 ---
 
@@ -249,7 +188,7 @@ src/
   mcp-server/
     tools/definitions/
       *.tool.ts                         # Tool schemas and handlers
-tests/                                  # Discovery, document/graph, and source recovery tests
+tests/                                  # Discovery, document/graph, source-recovery, and smoke tests
 ```
 
 ---
@@ -344,11 +283,15 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run format` | Auto-fix formatting (safe fixes only) |
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
+| `bun run test:coverage` | Run tests with coverage |
+| `bun run start` | Run the built server; transport from `MCP_TRANSPORT_TYPE` |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create the GitHub Release from the annotated tag and attach the `.mcpb` bundle (used by `release-and-publish`) |
+| `bun run publish-mcp` | Publish `server.json` to the MCP Registry (used by `release-and-publish`) |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 

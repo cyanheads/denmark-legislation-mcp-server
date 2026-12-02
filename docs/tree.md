@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 05:00:12
+Generated on: 2026-12-02 11:13:11
 
 ```text
 denmark-legislation-mcp-server/
@@ -135,17 +135,20 @@ denmark-legislation-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── denmark-legislation-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
-│   │           ├── dklaw-list-reference.tool.ts
-│   │           ├── dklaw-search-documents.tool.ts
 │   │           ├── get-document.tool.ts
 │   │           ├── get-provisions.tool.ts
 │   │           ├── get-relations.tool.ts
+│   │           ├── list-reference.tool.ts
 │   │           ├── list-versions.tool.ts
 │   │           ├── lookup-citation.tool.ts
+│   │           ├── search-documents.tool.ts
 │   │           └── track-changes.tool.ts
 │   ├── services/
 │   │   ├── changes/
@@ -163,6 +166,7 @@ denmark-legislation-mcp-server/
 │   │   │   └── provision-address.ts
 │   │   ├── eli/
 │   │   │   ├── calendar.ts
+│   │   │   ├── consolidation-lineage.ts
 │   │   │   ├── document-summary.ts
 │   │   │   ├── identifier.ts
 │   │   │   ├── metadata.ts
@@ -197,6 +201,7 @@ denmark-legislation-mcp-server/
 │   │   └── source.test.ts
 │   ├── document-graph/
 │   │   ├── document.test.ts
+│   │   ├── eli-metadata.test.ts
 │   │   ├── graph.test.ts
 │   │   └── publisher-fixture.ts
 │   ├── smoke/

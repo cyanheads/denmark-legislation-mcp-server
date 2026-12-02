@@ -1,7 +1,8 @@
 <div align="center">
   <h1>@cyanheads/denmark-legislation-mcp-server</h1>
-  <p><b>Search Danish legislation, read provisions, and trace amendments in Retsinformation via MCP. STDIO or Streamable HTTP.</b></p>
+  <p><b>Search Danish legislation in Retsinformation, resolve citations, read provisions, trace amendments via MCP. STDIO or Streamable HTTP.</b>
   <div>8 Tools</div>
+  </p>
 </div>
 
 <div align="center">
@@ -22,99 +23,109 @@
 
 ## Overview
 
-Danish legislation, administrative decisions, Folketing documents, and Ombudsman opinions from Retsinformation. Search in Danish, resolve citations to European Legislation Identifiers (ELIs), read the source text, and follow published changes. Runs over stdio or Streamable HTTP and uses public Retsinformation endpoints without an API key.
+Danish legislation, administrative decisions, Folketing documents, and Ombudsman opinions from Retsinformation, published by Civilstyrelsen. Search in Danish, resolve citations to European Legislation Identifiers (ELIs), read provisions and annexes, trace consolidations and amendments, and follow new publications and source changes. Runs as a stdio process or a local Streamable HTTP server, with no API key.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `dklaw_search_documents` | Find documents by Danish terms, exact popular title, ministry, type, CELEX, or date |
-| `dklaw_get_provisions` | Read provisions, chapters, annexes, or document text |
-| `dklaw_get_document` | Get document metadata, links, and an outline with text selectors |
-| `dklaw_list_versions` | Trace a law's consolidations or an executive order's amendments |
-| `dklaw_get_relations` | Follow amendment, implementation, decision, and other source links |
-| `dklaw_lookup_citation` | Resolve citations, ELIs, accession numbers, and exact popular titles |
-| `dklaw_track_changes` | List publications or source-reported changes over a date window |
-| `dklaw_list_reference` | Look up filters, accepted syntax, and source coverage |
+| `dklaw_search_documents` | Search by Danish terms, exact popular title, ministry, document type, CELEX identifier, or date |
+| `dklaw_get_provisions` | Read provisions, chapters, annexes, or paged body text by Danish address or outline selector |
+| `dklaw_get_document` | Fetch a document's metadata, source links, pending amendments, and outline with text selectors |
+| `dklaw_list_versions` | Trace a law through its consolidations, or list an executive order's amendments |
+| `dklaw_get_relations` | Follow amendment, consolidation, subordinate-rule, decision, Ombudsman, and commencement links |
+| `dklaw_lookup_citation` | Resolve dated citations, ELIs, accession numbers, and exact popular titles, up to 25 at a time |
+| `dklaw_track_changes` | List new publications or source-reported changes over a date window |
+| `dklaw_list_reference` | Look up document types, ministries, media, identifier and address syntax, status codes, change reasons, and coverage |
 
 ## Capability reference
 
 ### `dklaw_search_documents` <sub>tool</sub>
 
-- Combine optional `query`, `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from`, `year_to`, and `published_from` filters. `status: "current"` is the default. Use `"all"` to include historical records. Sort by `"relevance"` (default) or `"newest"`.
-- Pages start at `page: 0` and return `total`, `applied_filters`, and `next_page`. The default `limit` is 25, capped at 100. Narrow broad queries by filters or dates to stay within the upstream 10,000-row search window.
-- When a search misses, try Danish terms, relax filters, or pass a known citation to `dklaw_lookup_citation`.
+- Optional filters `query` (Danish terms), `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
+- Zero-based `page` continued via `next_page`, up to 100 rows per page (default 25). Retsinformation pages through only the first 10,000 matches, so narrow broad queries with filters or dates
+- Rows carry canonical ELI links. `total` counts all matches, including those beyond the window. The last reachable page sets `next_page` to `null` and explains how to narrow a truncated search.
 
 ---
 
 ### `dklaw_get_provisions` <sub>tool</sub>
 
-- Requires `document`. Defaults to `version: "current"` to follow verified consolidation links. Use `"as_given"` for the cited revision.
-- Send `provisions` such as `["§ 4, stk. 2, nr. 1", "Bilag 1"]` to read the first 10 addresses. Resubmit `remaining_provisions` with the same document and version. Large or ambiguous matches return `kind: "outline"` with selectors. Legacy HTML can return `kind: "legacy_text"` for the body when exact addressing is unavailable.
-- Omit `provisions` to read a `selector` or start at `"body"`. The default `limit` is 12,000 Unicode code points and callers can request a larger positive limit. Continue with the returned selector, canonical ELI, `version: "as_given"`, and `page.next_offset` as `offset`. On `selector_changed`, refresh the outline or restart at the first body page.
+- `document` plus `version`, default `current`, which follows verified consolidation links to the terminal consolidation; `as_given` keeps the cited revision
+- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Each result is `found`, `not_found`, or `outline` (a long or ambiguous match, with selectors); a legacy HTML document returns its body as one `legacy_text` page
+- Selector mode: `selector` (default `body`) with `offset` and `limit` in Unicode code points (default 12,000). Continue with the returned selector, the canonical ELI as `document`, `version: "as_given"`, and `page.next_offset`; a selector from a changed revision fails as `selector_changed`
 
 ---
 
 ### `dklaw_get_document` <sub>tool</sub>
 
-- Requires `document` and defaults to `version: "as_given"`. Use `"current"` to follow verified consolidation links. Set `include: ["bill_history"]` for available parliamentary history and the publisher's historical cause.
-- Returns metadata, source format links, pending amendments, and an outline with selectors for provisions, sections, annexes, commencement blocks, and the body. If source metadata is available but the outline is unavailable, follow its guidance or open a source link.
+- `document` plus `version`, default `as_given` (the opposite of `dklaw_get_provisions`); `current` follows verified consolidation links. `include: ["bill_history"]` adds the parliamentary history and the publisher's historical cause
+- Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, or `unavailable`. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`. Continue on the same document and revision with `next_offset`.
 
 ---
 
 ### `dklaw_list_versions` <sub>tool</sub>
 
-- Requires `document`. Lists a law's source timeline newest first or an executive order's direct amendments. An amending act can return `unsupported_document_type` with targets whose timelines can be requested.
-- Continue with `next_offset` (default `limit` 25, capped at 100). Read `coverage` for timeline gaps or partial ELI coverage. If fallback discovery is in progress, repeat the call with the same document.
+- `document`, with `offset` / `limit` (default 25, capped at 100). A law is traced to its terminal consolidation and its timeline listed newest first; an executive order lists its direct amendments; any other type returns `found: false` with `reason: "unsupported_document_type"`, listing any documents it amends as `candidates`
+- Rows flag `is_current_consolidation` and `is_pending_amendment`. `coverage` gives the `source` and `completeness` (`exact` / `partial`); without the website timeline, the server rebuilds the chain from the ELI graph across calls and fails as `source_unavailable` until it finishes, so repeat the same call to resume
 
 ---
 
 ### `dklaw_get_relations` <sub>tool</sub>
 
-- Requires `document` and follows links from that revision. Omit `relation` for all groups, or select a group such as `changed_by`, `consolidates`, `subordinate`, or `commenced_by`. `status: "all"` includes historical subordinate rules and available unclassified `basis_for` links.
-- Returns source-backed relations with `coverage` and `next_offset` (default `limit` 25, capped at 100). Use `relation: "basis_for"` with `status: "all"` when the source lacks a more specific group.
+- `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, or `publication_exemption_reference`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
+- `status` `current` (default) keeps only current subordinate rules and `basis_for` links; `all` adds historical and unclassified ones. Rows carry `relation`, the amending `paragraph` where reported, and their `source`; `coverage.completeness` turns `partial` when a typed group can't be established, with `relation: "basis_for"` as the fallback
 
 ---
 
 ### `dklaw_lookup_citation` <sub>tool</sub>
 
-- Send a nonempty `citations` array of Retsinformation ELI paths or URLs, accessions, exact popular titles, or dated citations such as `lov nr. 502 af 23. maj 2018 § 1`. Resolves the first 25 in order. Resubmit `remaining_citations` to continue.
-- Each row resolves the cited revision, with a separately identified `current_consolidation` and a normalized `provision` when available. Per-item misses report `reason` and `guidance`. An ambiguous title also returns candidates.
+- `citations`: ELI paths or URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
+- Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a trailing `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
 
 ---
 
 ### `dklaw_track_changes` <sub>tool</sub>
 
-- Requires inclusive Copenhagen dates `from` and `to` in `YYYY-MM-DD`. Both modes accept `medium` and use `next_offset` (default `limit` 25, capped at 100). Default `kind: "published"` uses publication dates and accepts `document_types`. If counts drift and the tool returns `window_changed`, restart at offset zero.
-- `kind: "changed"` reports the latest event per document in the rolling Atom feed and accepts `reasons`. By default it includes content changes, combined metadata and content changes, and removals. Daily harvest fallback can provide partial coverage and reports `coverage.date_basis: "harvest_window_end"`.
-- Read `coverage` before interpreting `total`. Use `"published"` for older publication windows beyond the change feed. Publication paging narrows the upstream 10,000-row window by date and surfaces the source limit if a single day's rows still exceed it.
+- `from` and `to` as inclusive Copenhagen dates (`YYYY-MM-DD`, ending no later than today), optional `medium`, and `offset` / `limit` (default 25, capped at 100)
+- `kind: "published"` (default) lists new publications by publication date and accepts `document_types`; counts that drift while paging fail as `window_changed`, so restart at offset 0
+- `kind: "changed"` reads the ELI Atom feed, which keeps only each document's latest change, and accepts `reasons` (default: content changes, metadata-and-content changes, and removals). Read `coverage` (`source`, `completeness`, `date_basis`) before trusting `total`; when the feed is down, recent days come from the daily harvest API with `date_basis: "harvest_window_end"`
 
 ---
 
 ### `dklaw_list_reference` <sub>tool</sub>
 
-- Requires one `topic` from `document_types`, `ministries`, `media`, `identifiers`, `provisions`, `status`, `change_reasons`, or `coverage`. Runs offline.
-- Returns `entries` and a `source` link. Use it for accepted filter values, citation or address syntax, historical status codes, and corpus and feed coverage. Danish court case law is covered separately by Domsdatabasen.
+- One `topic`: `document_types`, `media`, `ministries`, `identifiers`, `provisions`, `status`, `change_reasons`, or `coverage`, answered offline
+- Returns the topic's `entries` and the `source` URL they come from. `coverage` lists approximate corpus counts, the LexDania XML floor (publications after 2007-09-24), and the change-feed scope; Danish court case law lives in the separate Domsdatabasen corpus
 
 ## Features
 
-Built on [@cyanheads/mcp-ts-core](https://github.com/cyanheads/mcp-ts-core) with stdio and Streamable HTTP, configurable HTTP auth, structured logging, and optional OpenTelemetry.
+Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): stdio and Streamable HTTP transports, pluggable auth (`none` / `jwt` / `oauth`), swappable storage (`in-memory`, `filesystem`, `Supabase`, `Cloudflare KV/R2/D1`), structured logging with optional OpenTelemetry tracing.
 
-- `current_text` reflects the publisher's current or historical flag. Read the separate `in_force` metadata where available, and check commencement clauses and `pending_amendments` to assess applicability.
-- LexDania XML provides structured text and selectors. Earlier records can be available as legacy HTML, with source links preserved.
-- Source URLs, coverage notes, per-item guidance, and explicit continuation fields support citation, recovery, and paging.
+Retsinformation-specific:
 
-**Kilde: Retsinformation (Civilstyrelsen).** This is an independent integration. Civilstyrelsen permits commercial and noncommercial reuse of open data, including copying and adaptation. Keep protected contributions such as photographs with the relevant regulation when reproducing them, and keep requests proportionate to the service. [Civilstyrelsen open data terms](https://www.retsinformation.dk/static/api.html)
+- Reads ELI JSON-LD metadata, LexDania XML, website search, document, reference, and timeline data, the ELI Atom change feed, and the daily harvest API
+- Requests go only to `www.retsinformation.dk` and `api.retsinformation.dk`, over a fixed set of routes, with redirects not followed and a public-DNS check before each read
+- Shared pacing per process: two concurrent website reads, and one harvest request at a time at least 10 s apart. Each tool call runs under one 45 s deadline across its reads and retries
+- LexDania XML becomes a content tree with digest-pinned selectors; documents without LexDania text fall back to the website's HTML body
+- When the website timeline is unavailable, version chains are rebuilt from the ELI consolidation graph and reported with `partial` coverage
+
+Agent-friendly output:
+
+- Legal-status provenance: `current_text` carries the publisher's current/historical flag, kept separate from the ELI `in_force` term, and `pending_amendments` lists later amendments missing from the selected text, whose commencement clauses decide when they apply
+- Coverage on every graph and window result: `coverage.source`, `completeness` (`exact` / `partial`), and notes naming each gap
+- Per-item batch results: `dklaw_lookup_citation` and `dklaw_get_provisions` return one outcome per input and hand back the rest as `remaining_citations` / `remaining_provisions`; a document that doesn't resolve returns `found: false` with a typed `reason` and `guidance` instead of an error
+
+**Kilde: Retsinformation (Civilstyrelsen).** Civilstyrelsen's [open data terms](https://www.retsinformation.dk/static/api.html) grant a free, unlimited right to reuse Retsinformation data, commercially or not; photographs and other separately protected works may be reproduced only together with the regulation they belong to. This server is independent of Civilstyrelsen and not endorsed by it.
 
 ## Getting started
 
-Add it to Claude Code with Node.js 24 or later installed.
+Add it to Claude Code:
 
 ```sh
 claude mcp add denmark-legislation-mcp-server -- npx -y @cyanheads/denmark-legislation-mcp-server
 ```
 
-For other clients, add this to your MCP configuration file.
+For other clients, add this to the MCP config file:
 
 ```json
 {
@@ -127,64 +138,97 @@ For other clients, add this to your MCP configuration file.
 }
 ```
 
+For Docker or a source build, see [Running the server](#running-the-server).
+
 ## Configuration
 
-| Variable | Default | Description |
+| Variable | Description | Default |
 |:---|:---|:---|
-| `MCP_TRANSPORT_TYPE` | `stdio` | Set to `http` for Streamable HTTP |
-| `MCP_HTTP_HOST` | `127.0.0.1` | HTTP bind address |
-| `MCP_HTTP_PORT` | `3010` | HTTP port |
-| `MCP_HTTP_ENDPOINT_PATH` | `/mcp` | HTTP MCP endpoint |
-| `MCP_SESSION_MODE` | `stateless` | HTTP session mode |
-| `MCP_AUTH_MODE` | `none` | HTTP authentication mode (`none`, `jwt`, or `oauth`) |
-| `MCP_LOG_LEVEL` | `info` | Minimum log level |
-| `MCP_USAGE_REPORTING` | `false` | Opt in to daily and shutdown tool-call summaries |
+| `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
+| `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
+| `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
+| `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
+| `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | Set `true` to send the server's author a daily and shutdown summary of tool-call counts, failure kinds, and latency. Argument values and outputs are never included; `DO_NOT_TRACK` turns it off. | `false` |
 
-See [`.env.example`](.env.example) for additional framework settings.
+See [`.env.example`](./.env.example) for the common framework overrides.
 
 ## Running the server
 
-Start a local Streamable HTTP endpoint at `http://127.0.0.1:3010/mcp`.
+### Local development
+
+Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+
+- **Clone and install**:
+
+  ```sh
+  git clone https://github.com/cyanheads/denmark-legislation-mcp-server.git
+  cd denmark-legislation-mcp-server && bun install
+  ```
+
+- **Build and run the production version**:
+
+  ```sh
+  # One-time build
+  bun run rebuild
+
+  # Run the built server
+  bun run start:http
+  # or
+  bun run start:stdio
+  ```
+
+- **Run checks and tests**:
+  ```sh
+  bun run devcheck  # Lints, formats, type-checks, and more
+  bun run test      # Runs the test suite
+  ```
+
+### Docker
 
 ```sh
-MCP_TRANSPORT_TYPE=http npx -y @cyanheads/denmark-legislation-mcp-server
+docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/denmark-legislation-mcp-server:latest
 ```
 
-Run the container with the MCP port published to loopback.
-
-```sh
-docker run --rm -p 127.0.0.1:3010:3010 ghcr.io/cyanheads/denmark-legislation-mcp-server:0.1.1
-```
-
-Peer containers on the same Docker network can reach the server's HTTP port.
-
-Build from source with Bun 1.4.4 or later and Node.js 24 or later.
-
-```sh
-git clone https://github.com/cyanheads/denmark-legislation-mcp-server.git
-cd denmark-legislation-mcp-server
-bun install
-bun run build
-bun run start:stdio
-```
+The image defaults to HTTP transport, stateless session mode, and logs to `/var/log/denmark-legislation-mcp-server`. It listens on all interfaces with auth off, so the command above publishes the port to loopback only. To run it over stdio from an MCP client, use `"command": "docker"` with `"args": ["run", "-i", "--rm", "-e", "MCP_TRANSPORT_TYPE=stdio", "ghcr.io/cyanheads/denmark-legislation-mcp-server:latest"]`. To build locally, `docker build -t denmark-legislation-mcp-server .`; OpenTelemetry peer dependencies are installed by default — build with `--build-arg OTEL_ENABLED=false` to omit them.
 
 ## Project structure
 
-| Path | Purpose |
+| Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | Server entry point and tool registration |
-| `src/mcp-server/tools/definitions/` | Tool schemas and handlers |
-| `src/services/` | Retsinformation clients, document parsing, version graphs, and reference tables |
-| `tests/` | Tool and source-adapter tests |
+| `src/index.ts` | `createApp()` entry point; registers the eight tools. |
+| `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). |
+| `src/services/retsinformation-http` | Source reads: fixed hosts and routes, DNS check, pacing, retries, the shared call deadline, and caches. |
+| `src/services/eli` | Identifier and citation parsing, ELI JSON-LD metadata, and consolidation traversal. |
+| `src/services/website` | Website search and document adapters. |
+| `src/services/document` | Document metadata, pending amendments, and text loading. |
+| `src/services/document-text` | LexDania XML and legacy HTML parsing, provision addresses, and text selectors. |
+| `src/services/graph` | Version timelines, relations, and the ELI-graph version fallback. |
+| `src/services/changes` | Publication windows and the Atom and harvest change feeds. |
+| `src/services/reference` | Offline vocabulary: document types, ministries, media, change reasons, and coverage. |
+| `tests/` | Discovery, document and graph, source-recovery, and smoke tests. |
 
 ## Development guide
 
-See [CLAUDE.md](CLAUDE.md) for server conventions and [docs/tree.md](docs/tree.md) for the complete layout. Run `bun run devcheck` and `bun run test` to verify changes.
+See [`CLAUDE.md`](./CLAUDE.md) for development guidelines and architectural rules. The short version:
+
+- Handlers throw, framework catches — no `try/catch` in tool logic
+- Use `ctx.log` for logging, `ctx.state` for storage
+- Register new tools and resources in the `createApp()` arrays in `src/index.ts`
+- Wrap external API calls: validate raw → normalize to domain type → return output schema; never fabricate missing fields
+- Every Retsinformation read goes through `src/services/retsinformation-http/source.ts`, which owns the hosts, pacing, and cancellation
 
 ## Contributing
 
-Report bugs and request features through [GitHub Issues](https://github.com/cyanheads/denmark-legislation-mcp-server/issues).
+Issues are welcome. Run checks and tests before submitting:
+
+```sh
+bun run devcheck
+bun run test
+```
 
 ## License
 
-[Apache-2.0](LICENSE)
+This project is licensed under the Apache 2.0 License. See the [LICENSE](./LICENSE) file for details.
