@@ -6,7 +6,7 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
-import { type Relation, relationSchema } from '../eli/metadata.js';
+import { relationSchema } from '../eli/metadata.js';
 import { classificationById, documentTypeById } from '../reference/document-types.js';
 import { type RequestContext, readValidatedJson } from '../retsinformation-http/source.js';
 import { invalidWebsite } from './graph-page.js';
@@ -32,22 +32,40 @@ const payload = z.object({
   documentLinkGroups: z.array(group.extend({ type: z.int() })),
 });
 
-const byHeader = new Map<string, Relation>([
+/** Public graph relations, in page order. The final two are website-only groups. */
+export const graphRelationSchema = z.enum([
+  ...relationSchema.options,
+  'shares_eu_implementation',
+  'publication_exemption_reference',
+]);
+type GraphRelation = z.infer<typeof graphRelationSchema>;
+
+const byHeader = new Map<string, GraphRelation>([
   ['Konsolideret ved', 'consolidated_by'],
   ['Senere ændringer til forskriften', 'changed_by'],
   ['Ændrer i/ophæver', 'changes'],
   ['Dokumentets indarbejdede forskrifter', 'consolidates'],
+  ['Lovgivning forskriften vedrører', 'based_on'],
+  ['Undtaget for offentliggørelse i LT', 'publication_exemption_reference'],
 ]);
-const byType = new Map<number, Relation>([
+const byType = new Map<number, GraphRelation>([
   [3, 'subordinate'],
   [6, 'decision'],
   [5, 'ombudsman'],
+  [13, 'subordinate'],
 ]);
+const directiveHeading = /^Forskrifter, som implementerer EU direktiv (3\d{4}L\d{4})$/u;
 
 /** One source relationship, with website group or ELI predicate provenance. */
 export const relationRowSchema = documentSummarySchema
   .extend({
-    relation: relationSchema.describe('Explicit source relationship to the requested document.'),
+    relation: graphRelationSchema.describe(
+      'Explicit source relationship to the requested document.',
+    ),
+    celex: z
+      .string()
+      .optional()
+      .describe('CELEX identifier shared by this EU implementation group.'),
     paragraph: z
       .union([
         z.int().describe('Numeric provision number.'),
@@ -71,9 +89,10 @@ export type RelationRow = z.infer<typeof relationRowSchema>;
 
 function websiteRow(
   row: z.infer<typeof reference>,
-  relation: Relation,
+  relation: GraphRelation,
   header: string,
   groupType?: number,
+  celex?: string,
 ): RelationRow {
   const eli = parseEli(row.eliPath);
   const published = row.offentliggoerelsesDato
@@ -89,6 +108,7 @@ function websiteRow(
   return {
     ...eli,
     relation,
+    ...(celex && { celex }),
     short_name: row.shortName,
     current_text: !row.isHistorical,
     ...(row.title && { title: row.title }),
@@ -131,12 +151,18 @@ function normalizeReferences(raw: unknown, id: number) {
     ...response.data.documentLinkGroups,
   ];
   for (const { type, ...item } of groups) {
-    const relation = type === undefined ? byHeader.get(item.header) : byType.get(type);
+    const celex = type === 1 ? directiveHeading.exec(item.header)?.[1] : undefined;
+    const relation = celex
+      ? 'shares_eu_implementation'
+      : type === undefined
+        ? byHeader.get(item.header)
+        : byType.get(type);
     if (!relation) {
       if (item.references.length) unknownGroups.push(item.header);
       continue;
     }
-    for (const row of item.references) rows.push(websiteRow(row, relation, item.header, type));
+    for (const row of item.references)
+      rows.push(websiteRow(row, relation, item.header, type, celex));
   }
   return { rows, unknownGroups };
 }

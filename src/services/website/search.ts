@@ -12,6 +12,10 @@ import { classificationById, documentTypeByCode } from '../reference/document-ty
 import { type RequestContext, readJson } from '../retsinformation-http/source.js';
 
 const endpoint = '/api/documentsearch';
+/** Retsinformation rejects pages whose exclusive end exceeds this row count. */
+export const searchWindowSize = 10_000;
+/** Largest page size exposed by the search tool; divides the result window exactly. */
+export const maxSearchPageSize = 100;
 const searchParams = new Set([
   't',
   'pttl',
@@ -81,7 +85,8 @@ export function evictSearchId(eliPath: string): void {
   ids.delete(eliPath);
 }
 
-function rememberId(path: string, id: number): void {
+/** Remember the numeric ID from a document whose canonical identity was verified. */
+export function rememberWebsiteId(path: string, id: number): void {
   ids.delete(path);
   ids.set(path, { id, expiresAtMs: Date.now() + idTtlMs });
   if (ids.size > maxCachedIds) {
@@ -163,7 +168,12 @@ export async function search(
     if (!searchParams.has(key))
       throw new Error('Unsupported internal Retsinformation search parameter.');
   }
-  const result = await readPage(query, page, limit, request);
+  const offset = page * limit;
+  // A partial last page is a suffix of the final 100-row upstream page.
+  const crossesWindow = offset < searchWindowSize && offset + limit > searchWindowSize;
+  const sourceLimit = crossesWindow ? maxSearchPageSize : limit;
+  const sourcePage = crossesWindow ? searchWindowSize / sourceLimit - 1 : page;
+  const result = await readPage(query, sourcePage, sourceLimit, request);
   if (result.isError && page > 0) {
     // Large page numbers can trigger an upstream error even beyond the last page.
     const count = await readPage(query, 0, 1, request);
@@ -171,12 +181,15 @@ export async function search(
     const pageCount = Math.ceil(count.resultCount / limit);
     if (page >= pageCount) return { documents: [], total: count.resultCount, pageCount };
   }
-  assertPage(result, page, limit);
-  const rows = result.documents.map((row) => ({ document: normalizeDocument(row), id: row.id }));
-  for (const { document, id } of rows) rememberId(document.eli_path, id);
+  assertPage(result, sourcePage, sourceLimit);
+  const documents = crossesWindow
+    ? result.documents.slice(offset - sourcePage * sourceLimit)
+    : result.documents;
+  const rows = documents.map((row) => ({ document: normalizeDocument(row), id: row.id }));
+  for (const { document, id } of rows) rememberWebsiteId(document.eli_path, id);
   return {
     documents: rows.map(({ document }) => document),
     total: result.resultCount,
-    pageCount: result.pageCount,
+    pageCount: Math.ceil(result.resultCount / limit),
   };
 }

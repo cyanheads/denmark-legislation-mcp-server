@@ -266,16 +266,14 @@ function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): Cont
   };
 }
 
+/** A parsed LexDania response; only a `lex_dania` result carries a text tree. */
+export type ParsedLexDania = { changes: XmlChange[]; metadata: XmlMetadata } & (
+  | { kind: 'lex_dania'; tree: ContentTree }
+  | { kind: 'legacy_text' | 'unavailable' }
+);
+
 /** Parse validated source XML without resolving any document entities or links. */
-export function parseLexDania(
-  xml: string,
-  canonicalEli: string,
-): {
-  kind: 'lex_dania' | 'legacy_text' | 'unavailable';
-  tree?: ContentTree;
-  metadata: XmlMetadata;
-  changes: XmlChange[];
-} {
+export function parseLexDania(xml: string, canonicalEli: string): ParsedLexDania {
   if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xml)) {
     throw serializationError('Retsinformation returned malformed or unsupported document XML.');
   }

@@ -4,19 +4,20 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import type { parseLexDania } from '../document-text/lex-dania.js';
+import type { ParsedLexDania } from '../document-text/lex-dania.js';
 import { parseDanishDate } from '../eli/calendar.js';
+import { consolidationLineage } from '../eli/consolidation-lineage.js';
+import type { Eli } from '../eli/document-summary.js';
 import { parseAccession, parseEli } from '../eli/identifier.js';
 import { type EliMetadata, metadata, relationSchema } from '../eli/metadata.js';
 import type { ResolvedDocument } from '../eli/resolve.js';
 import { documentTypeById } from '../reference/document-types.js';
 import { historicalCauseLabel } from '../reference/reference.js';
 import type { RequestContext } from '../retsinformation-http/source.js';
-import { isOptionalDocumentFailure, type readWebsiteDocument } from './load-document-text.js';
+import type { WebsiteDocument } from '../website/document.js';
+import { isOptionalDocumentFailure } from './load-document-text.js';
 
 type Match = Extract<ResolvedDocument, { found: true }>;
-type ParsedXml = ReturnType<typeof parseLexDania>;
-type WebsiteDocument = NonNullable<Awaited<ReturnType<typeof readWebsiteDocument>>>;
 
 const isoDate = z.iso.date();
 const localDateTime = z.iso.datetime({ local: true, offset: true });
@@ -34,7 +35,7 @@ function statusDate(value: string | undefined): string | undefined {
 }
 
 /** Add only explicit text status and corroborated source metadata to the resolved identity. */
-export function documentIdentity(match: Match, parsed?: ParsedXml, website?: WebsiteDocument) {
+export function documentIdentity(match: Match, parsed?: ParsedLexDania, website?: WebsiteDocument) {
   const { document, resolved_from, notices } = match;
   const source = parsed?.metadata;
   const status = source?.status?.toLowerCase();
@@ -73,8 +74,9 @@ export function documentIdentity(match: Match, parsed?: ParsedXml, website?: Web
 /** Preserve graph publication semantics separately from the LexDania edition date. */
 export function additionalMetadata(
   graph: EliMetadata,
-  parsed?: ParsedXml,
+  parsed?: ParsedLexDania,
   website?: WebsiteDocument,
+  successor?: Eli,
 ) {
   const source = parsed?.metadata;
   const signatories = source?.signatories ?? graph.signatories;
@@ -96,8 +98,33 @@ export function additionalMetadata(
     ...(graph.date_no_longer_in_force !== undefined && {
       date_no_longer_in_force: graph.date_no_longer_in_force,
     }),
-    ...(graph.superseded_by && { superseded_by: graph.superseded_by }),
+    ...(successor && { superseded_by: successor }),
   };
+}
+
+/** Verify a sole raw successor for display without making as-given reads depend on the timeline. */
+export async function optionalSuccessor(
+  graph: EliMetadata,
+  request: RequestContext,
+): Promise<Eli | 'unverified' | undefined> {
+  const successors = graph.relations.consolidated_by ?? [];
+  const [successor] = successors;
+  if (successors.length !== 1 || !successor) return undefined;
+  if (successor.eli_path === graph.document.eli_path) return 'unverified';
+  const deadlineAtMs = Math.min(Date.now() + 4000, request.deadlineAtMs - 500);
+  const remainingMs = deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return 'unverified';
+  const timeout = AbortSignal.timeout(remainingMs);
+  const optional = { signal: AbortSignal.any([request.signal, timeout]), deadlineAtMs };
+  try {
+    const next = await metadata(successor, optional);
+    if (!next) return 'unverified';
+    return (await consolidationLineage(optional)(graph, next)) ? successor : undefined;
+  } catch (error) {
+    request.signal.throwIfAborted();
+    if (error !== timeout.reason && !isOptionalDocumentFailure(error, request)) throw error;
+    return 'unverified';
+  }
 }
 
 /** Keep graph link counts independent of website group membership or expansion. */
@@ -123,7 +150,7 @@ export function relationCounts(graph: EliMetadata) {
 /** Merge exact identified XML amendments with graph references without guessing ELI identities. */
 export async function pendingAmendments(
   graph: EliMetadata,
-  parsed: ParsedXml | undefined,
+  parsed: ParsedLexDania | undefined,
   request: RequestContext,
   notices: string[],
 ) {
@@ -225,7 +252,7 @@ export function parliamentaryHistory(website: WebsiteDocument | null, notices: s
                 short_name: reference.shortName,
                 title: reference.title,
                 presentation_name: reference.presentationName,
-                ...(eli && eli),
+                ...eli,
                 ...(typeId !== undefined &&
                   typeId > 0 && {
                     type: {

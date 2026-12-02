@@ -29,11 +29,274 @@ const body = `<DokumentIndhold>
   <Ikraft><Paragraf localId="1a"><Explicatus>§ 1 a.</Explicatus><Stk><Exitus><Linea><Char>Ikrafttræden</Char></Linea></Exitus></Stk></Paragraf></Ikraft>
 </DokumentIndhold>`;
 
+const nestedDocument = '/eli/lta/2024/794';
+const nestedBody = `<DokumentIndhold>
+  <Paragraf localId="1"><Explicatus>§ 1.</Explicatus><Stk><Linea>Før kapitlerne</Linea></Stk></Paragraf>
+  <Afsnit><Explicatus>Afsnit I</Explicatus><Kapitel localId="1"><Explicatus>Kapitel 1</Explicatus>
+    <ParagrafGruppe>
+      <Paragraf localId="2"><Explicatus>§ 2.</Explicatus><Stk><Linea>Indre regel</Linea></Stk></Paragraf>
+      <Paragraf localId="3"><Explicatus>§ 3.</Explicatus><Stk><Linea>Anden regel</Linea></Stk></Paragraf>
+    </ParagrafGruppe>
+  </Kapitel></Afsnit>
+  <Kapitel localId="2"><Explicatus>Kapitel 2</Explicatus>
+    <Paragraf localId="4"><Explicatus>§ 4.</Explicatus><Stk><Linea>Sidste regel</Linea></Stk></Paragraf>
+  </Kapitel>
+  <Bilag localId="1"><Explicatus>Bilag 1</Explicatus>
+    <Paragraf localId="2"><Explicatus>§ 2.</Explicatus><Stk><Linea>Bilagsregel</Linea></Stk></Paragraf>
+  </Bilag>
+</DokumentIndhold>`;
+
+it('lists main provisions in source order with nested paths and usable selectors', async () => {
+  publisher({
+    [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
+  });
+  const result = getDocumentTool.output.parse(
+    output(
+      await runToolContract(getDocumentTool, { document: nestedDocument, outline: 'provisions' }),
+    ),
+  );
+  const outline = result.outline;
+  if (outline?.kind !== 'lex_dania' || !outline.provisions)
+    throw new Error('Expected a LexDania provision page.');
+  expect(outline.sections.filter(({ kind }) => kind !== 'DokumentIndhold')).toEqual([
+    expect.objectContaining({ label: 'Afsnit I', first_provision: '§ 2.', last_provision: '§ 3.' }),
+    expect.objectContaining({
+      label: 'Kapitel 1',
+      first_provision: '§ 2.',
+      last_provision: '§ 3.',
+    }),
+    expect.objectContaining({
+      label: 'Kapitel 2',
+      first_provision: '§ 4.',
+      last_provision: '§ 4.',
+    }),
+  ]);
+  expect(
+    outline.provisions.map(({ label, headings, paragraph_count }) => [
+      label,
+      headings,
+      paragraph_count,
+    ]),
+  ).toEqual([
+    ['§ 1.', [], 1],
+    ['§ 2.', ['Afsnit I', 'Kapitel 1'], 1],
+    ['§ 3.', ['Afsnit I', 'Kapitel 1'], 1],
+    ['§ 4.', ['Kapitel 2'], 1],
+  ]);
+  const [annex] = outline.annexes;
+  const provision = outline.provisions[1];
+  if (!annex || !provision) throw new Error('Expected annex and provision selectors.');
+  for (const [selector, text] of [
+    [annex.selector, 'Bilagsregel'],
+    [provision.selector, 'Indre regel'],
+  ] as const) {
+    const selected = output(
+      await runToolContract(getProvisionsTool, {
+        document: nestedDocument,
+        version: 'as_given',
+        selector,
+      }),
+    );
+    expect(selected).toMatchObject({
+      results: [{ kind: 'text', text: expect.stringContaining(text) }],
+    });
+  }
+});
+
+it('defaults to sections and pages the full or section-scoped provision sequence', async () => {
+  publisher({
+    [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
+  });
+  const compactResult = getDocumentTool.output.parse(
+    output(await runToolContract(getDocumentTool, { document: nestedDocument })),
+  );
+  const compact = compactResult.outline;
+  if (compact?.kind !== 'lex_dania') throw new Error('Expected LexDania.');
+  expect(compact).not.toHaveProperty('provisions');
+  expect(compactResult).not.toHaveProperty('next_offset');
+  expect(compact.sections).toEqual([
+    expect.objectContaining({
+      kind: 'DokumentIndhold',
+      first_provision: '§ 1.',
+      last_provision: '§ 4.',
+    }),
+    expect.objectContaining({ label: 'Afsnit I', first_provision: '§ 2.', last_provision: '§ 3.' }),
+    expect.objectContaining({
+      label: 'Kapitel 1',
+      first_provision: '§ 2.',
+      last_provision: '§ 3.',
+    }),
+    expect.objectContaining({
+      label: 'Kapitel 2',
+      first_provision: '§ 4.',
+      last_provision: '§ 4.',
+    }),
+  ]);
+  const section = compact.sections.find(({ label }) => label === 'Afsnit I');
+  if (!section) throw new Error('Expected the parent heading selector.');
+  expect(
+    output(
+      await runToolContract(getDocumentTool, { document: nestedDocument, outline: 'sections' }),
+    ),
+  ).toMatchObject({ outline: compact });
+
+  for (const [offset, label, nextOffset] of [
+    [0, '§ 2.', 1],
+    [1, '§ 3.', null],
+  ] as const) {
+    const page = output(
+      await runToolContract(getDocumentTool, {
+        document: nestedDocument,
+        outline: 'provisions',
+        section_selector: section.selector,
+        offset,
+        limit: 1,
+      }),
+    );
+    expect(page).toMatchObject({
+      outline: {
+        ...compact,
+        provisions: [{ label, headings: ['Afsnit I', 'Kapitel 1'] }],
+      },
+      offset,
+      limit: 1,
+      total: 2,
+      next_offset: nextOffset,
+    });
+  }
+  expect(
+    output(
+      await runToolContract(getDocumentTool, {
+        document: nestedDocument,
+        outline: 'provisions',
+        offset: 6,
+      }),
+    ),
+  ).toMatchObject({
+    outline: { provisions: [] },
+    offset: 6,
+    limit: 25,
+    total: 4,
+    next_offset: null,
+  });
+  expect(
+    output(
+      await runToolContract(getDocumentTool, {
+        document: nestedDocument,
+        outline: 'provisions',
+      }),
+    ),
+  ).toMatchObject({ offset: 0, limit: 25, total: 4, next_offset: null });
+});
+
+it('caps provision pages with a visible continuation and lists unsectioned acts', async () => {
+  const document = '/eli/lta/2024/795';
+  const provisions = Array.from(
+    { length: 102 },
+    (_, i) => `<Paragraf localId="${i + 1}"><Explicatus>§ ${i + 1}.</Explicatus></Paragraf>`,
+  ).join('');
+  publisher({
+    [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`${document}/xml`]: lexDania(accession, `<DokumentIndhold>${provisions}</DokumentIndhold>`),
+  });
+  const result = getDocumentTool.output.parse(
+    output(
+      await runToolContract(getDocumentTool, {
+        document,
+        outline: 'provisions',
+        limit: 101,
+      }),
+    ),
+  );
+  expect(result).toMatchObject({
+    offset: 0,
+    limit: 100,
+    total: 102,
+    next_offset: 100,
+    notices: expect.arrayContaining([expect.stringContaining('capped at 100')]),
+    outline: {
+      sections: [{ kind: 'DokumentIndhold', first_provision: '§ 1.', last_provision: '§ 102.' }],
+    },
+  });
+  if (result.outline?.kind !== 'lex_dania') throw new Error('Expected LexDania.');
+  expect(result.outline.provisions?.map(({ label }) => label)).toEqual(
+    Array.from({ length: 100 }, (_, i) => `§ ${i + 1}.`),
+  );
+  expect(
+    output(
+      await runToolContract(getDocumentTool, { document, outline: 'provisions', offset: 100 }),
+    ),
+  ).toMatchObject({
+    next_offset: null,
+    outline: { provisions: [{ label: '§ 101.' }, { label: '§ 102.' }] },
+  });
+});
+
+it('rejects mixed outline modes and selectors outside the selected outline', async () => {
+  const calls = publisher({
+    [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
+  });
+  for (const args of [
+    { offset: 0 },
+    { outline: 'sections', limit: 1 },
+    { outline: 'provisions', section_selector: 'body' },
+  ] as const) {
+    expectFailure(
+      await runToolContract(getDocumentTool, { document: nestedDocument, ...args }),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_outline_request',
+      'outline provisions',
+    );
+  }
+  expect(calls).toEqual([]);
+  const { outline } = getDocumentTool.output.parse(
+    output(await runToolContract(getDocumentTool, { document: nestedDocument })),
+  );
+  if (outline?.kind !== 'lex_dania') throw new Error('Expected LexDania.');
+  expectFailure(
+    await runToolContract(getDocumentTool, {
+      document: nestedDocument,
+      outline: 'provisions',
+      section_selector: outline.body_selector,
+    }),
+    JsonRpcErrorCode.ValidationError,
+    'invalid_outline_request',
+    'outline provisions',
+  );
+  expectFailure(
+    await runToolContract(getDocumentTool, {
+      document: nestedDocument,
+      outline: 'provisions',
+      section_selector: `v1:${'0'.repeat(64)}:body.0`,
+    }),
+    JsonRpcErrorCode.Conflict,
+    'selector_changed',
+    'Refresh the section selector',
+  );
+});
+
 it('follows the consolidation and distinguishes pending amendments and commencement from the body', async () => {
   const calls = publisher({
     [`${original}.json`]: eli(original, 'LOVH', { consolidated_by: [modern] }),
     [`${modern}.json`]: eli(modern, 'LBKH', { changed_by: [amendment, amendment] }, accession),
     [`${modern}/xml`]: lexDania(accession, body),
+    '/api/document/241483/timeline': Response.json(
+      [
+        { href: original, documentTypeId: 10, isMainLaw: true, isCurrentDocument: false },
+        { href: modern, documentTypeId: 30, isMainLaw: false, isCurrentDocument: true },
+      ].map((row) => ({
+        ...row,
+        documentType: 'LOV',
+        shortName: 'Lov',
+        isHistoric: !row.isCurrentDocument,
+        isOutOfOrder: false,
+        errorsBeforeItem: [],
+        errorsAfterItem: [],
+      })),
+    ),
     [`/api/document${modern}`]: (init) => {
       expect(init?.method).toBe('POST');
       expect(init?.body).toBe('{"isRawHtml":false}');
@@ -60,6 +323,7 @@ it('follows the consolidation and distinguishes pending amendments and commencem
       await runToolContract(getDocumentTool, {
         document: original,
         version: 'current',
+        outline: 'provisions',
         include: ['bill_history'],
       }),
     ),
@@ -126,7 +390,13 @@ it('follows the consolidation and distinguishes pending amendments and commencem
     results: [{ kind: 'text', text: expect.stringContaining('Ikrafttræden') }],
   });
   expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
-    [`/api/document${modern}`, `${original}.json`, `${modern}.json`, `${modern}/xml`].sort(),
+    [
+      `/api/document${modern}`,
+      '/api/document/241483/timeline',
+      `${original}.json`,
+      `${modern}.json`,
+      `${modern}/xml`,
+    ].sort(),
   );
 });
 

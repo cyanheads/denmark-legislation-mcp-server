@@ -93,7 +93,8 @@ const outline = z.discriminatedUnion('kind', [
             })
             .describe('One addressable provision.'),
         )
-        .describe('Ordered provisions from the main text.'),
+        .optional()
+        .describe('Page of ordered main-text provisions, present only in provision mode.'),
       annexes: z.array(part).describe('Ordered source annexes.'),
       commencement: z.array(part).describe('Ordered commencement blocks.'),
       body_selector: selector,
@@ -150,10 +151,18 @@ export const getDocumentResult = flatResult(
         date_no_longer_in_force: optionalText(
           'ELI date when the record was reported as no longer in force.',
         ),
-        superseded_by: eliSchema.optional().describe('Unique source-linked successor.'),
+        superseded_by: eliSchema
+          .optional()
+          .describe('Sole corroborated same-act successor, when verified.'),
       })
       .describe('Additional verified Retsinformation metadata.'),
     outline: outline.describe('Source text structure or coverage guidance.'),
+    offset: count('Applied provision row offset.'),
+    limit: z.int().positive().describe('Applied provision page size.'),
+    total: count('Total provisions in the selected scope.'),
+    next_offset: count('Next provision row offset.')
+      .nullable()
+      .describe('Next provision row offset, or null at the end.'),
     relation_counts: z
       .array(
         z

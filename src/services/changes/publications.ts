@@ -4,7 +4,7 @@
  */
 import { conflict, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type { RequestContext } from '../retsinformation-http/source.js';
-import { search } from '../website/search.js';
+import { search, searchWindowSize } from '../website/search.js';
 import { shiftDay } from './change-feed.js';
 
 export async function publications(
@@ -33,7 +33,7 @@ export async function publications(
     let anchor = from;
     let anchorTotal = lower.total;
     let relative = firstIndex;
-    if (relative + count > 10_000) {
+    if (relative + count > searchWindowSize) {
       let low = Date.parse(from) / 86_400_000;
       let high = Date.parse(to) / 86_400_000;
       while (low < high) {
@@ -47,7 +47,7 @@ export async function publications(
         } else high = mid - 1;
       }
       relative = firstIndex - (lower.total - anchorTotal);
-      if (relative + count > 10_000)
+      if (relative + count > searchWindowSize)
         throw serviceUnavailable(
           'Retsinformation cannot page this deeply within one publication date. Narrow the document types or medium.',
           { reason: 'source_unavailable', retryable: false },

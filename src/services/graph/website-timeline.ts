@@ -3,12 +3,12 @@
  * @module services/graph/website-timeline
  */
 import { z } from '@cyanheads/mcp-ts-core';
+import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema, eliSchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
 import { documentTypeById } from '../reference/document-types.js';
 import { type RequestContext, readValidatedJson } from '../retsinformation-http/source.js';
-import { invalidWebsite } from './graph-page.js';
 
 /** The ELI types Retsinformation uses for consolidated texts. */
 export const consolidationCodes = new Set(['LBKH', 'DSKH', 'ABK']);
@@ -87,11 +87,11 @@ export function websiteTimeline(id: number, anchor: string, request: RequestCont
 
 function normalizeTimeline(raw: unknown, anchor: string) {
   const result = timelineSchema.safeParse(raw);
-  if (!result.success) throw invalidWebsite('timeline');
+  if (!result.success) throw invalidTimeline();
   const rows = result.data.map((item) => {
     const eli = parseEli(item.href);
     const signedOn = item.signatureDate ? parseDanishDate(item.signatureDate, 'search') : undefined;
-    if (!eli || signedOn === null) throw invalidWebsite('timeline');
+    if (!eli || signedOn === null) throw invalidTimeline();
     const type = documentTypeById(item.documentTypeId);
     return {
       ...eli,
@@ -118,6 +118,13 @@ function normalizeTimeline(raw: unknown, anchor: string) {
     };
   });
   const anchorIndex = rows.findIndex((row) => row.eli_path === anchor && row.is_anchor);
-  if (anchorIndex < 0) throw invalidWebsite('timeline');
+  if (anchorIndex < 0) throw invalidTimeline();
   return { rows, anchorIndex };
+}
+
+function invalidTimeline() {
+  return serviceUnavailable('Retsinformation returned an invalid timeline response.', {
+    reason: 'source_unavailable',
+    retryable: false,
+  });
 }

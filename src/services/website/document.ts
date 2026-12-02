@@ -5,9 +5,8 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type { EliMetadata } from '../eli/metadata.js';
-import { documentTypeByCode } from '../reference/document-types.js';
 import { type RequestContext, readJson } from '../retsinformation-http/source.js';
-import { cachedSearchId, search } from './search.js';
+import { cachedSearchId, rememberWebsiteId, search } from './search.js';
 
 const caseStep = z.object({
   shortName: z.string(),
@@ -42,21 +41,46 @@ const detail = z
   )
   .length(1);
 
-export async function websiteDocument(metadata: EliMetadata, request: RequestContext) {
-  const raw = await readJson(`/api/document${metadata.document.eli_path}`, request, 'document');
-  if (raw === null) return null;
-  const result = detail.safeParse(raw);
-  const row = result.success ? result.data[0] : undefined;
-  if (
-    !row ||
-    (metadata.document.accession && row.accessionNumber !== metadata.document.accession)
-  ) {
-    throw serviceUnavailable(
-      'The website document did not match the requested Retsinformation record.',
-      { reason: 'source_unavailable', retryable: false },
-    );
+/** The website's single-row record for one document. */
+export type WebsiteDocument = z.infer<typeof detail>[number];
+
+const documentReads = new WeakMap<RequestContext, Map<string, Promise<WebsiteDocument | null>>>();
+
+/** Read the website record for a verified ELI; null when the website reports no such document. */
+export async function websiteDocument(
+  metadata: EliMetadata,
+  request: RequestContext,
+): Promise<WebsiteDocument | null> {
+  request.signal.throwIfAborted();
+  const path = metadata.document.eli_path;
+  let reads = documentReads.get(request);
+  if (!reads) {
+    reads = new Map();
+    documentReads.set(request, reads);
+  }
+  let pending = reads.get(path);
+  if (!pending) {
+    pending = readJson(`/api/document${path}`, request, 'document').then((raw) => {
+      if (raw === null) return null;
+      const result = detail.safeParse(raw);
+      const row = result.success ? result.data[0] : undefined;
+      if (!row) throw invalidDocument();
+      return row;
+    });
+    reads.set(path, pending);
+  }
+  const row = await pending;
+  if (row && metadata.document.accession && row.accessionNumber !== metadata.document.accession) {
+    throw invalidDocument();
   }
   return row;
+}
+
+function invalidDocument() {
+  return serviceUnavailable(
+    'The website document did not match the requested Retsinformation record.',
+    { reason: 'source_unavailable', retryable: false },
+  );
 }
 
 /** Use a known XML ID or search row before requesting an entire HTML document for its numeric ID. */
@@ -69,13 +93,13 @@ export async function internalId(
   const known = knownXmlId ?? cachedSearchId(path);
   if (known !== undefined) return known;
   const year = metadata.document.signed_on?.slice(0, 4);
-  const type = metadata.document.type?.code && documentTypeByCode(metadata.document.type.code);
-  if (year && metadata.number && type) {
+  const typeId = metadata.document.type?.id;
+  if (year && metadata.number && typeId !== undefined) {
     const query = new URLSearchParams({
       dnr: metadata.number,
       yl: year,
       yh: year,
-      dt: String(type.id),
+      dt: String(typeId),
     });
     const page = await search(query, 0, 100, request);
     if (page.documents.some((row) => row.eli_path === path)) {
@@ -88,5 +112,6 @@ export async function internalId(
     throw serviceUnavailable('The website has no internal document ID for this ELI.', {
       reason: 'source_unavailable',
     });
+  rememberWebsiteId(path, row.id);
   return row.id;
 }

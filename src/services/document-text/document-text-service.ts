@@ -4,6 +4,7 @@
  */
 
 import { conflict, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { graphPage } from '../graph/graph-page.js';
 import {
   annexKinds,
   type ContentTree,
@@ -15,7 +16,8 @@ import { normalizeProvisionAddress, parseProvisionAddress } from './provision-ad
 
 const pageSize = 12_000;
 const selectorPattern = /^v1:([a-f0-9]{64}):(body(?:\.(?:0|[1-9]\d*))*)$/;
-const missingAddressGuidance = 'Use dklaw_get_document to list exact addresses and selectors.';
+const missingAddressGuidance =
+  'Use dklaw_get_document for section selectors. For exact provision labels and selectors, request outline: "provisions" and pass a section selector as section_selector if you know the section.';
 const continueGuidance =
   'Continue with the returned selector and next_offset, the canonical ELI as document, and version as_given.';
 
@@ -45,13 +47,25 @@ function partSummary(tree: ContentTree, { node, path, start, end }: LocatedNode)
   };
 }
 
-/** Return source-ordered headings, main provisions, annexes and commencement blocks. */
-export function getOutline(tree: ContentTree) {
-  if (tree.kind === 'legacy_text')
-    return { kind: 'legacy_text' as const, guidance: legacyTextGuidance };
-  const nodes = [...tree.nodes.values()];
-  const provisions = nodes.filter((part) => part.addressable && part.node.kind === 'Paragraf');
-  const sections = nodes.filter((part) => headingKinds.has(part.node.kind) && part.addressable);
+/** Parse a digest-pinned selector without dereferencing it. */
+export function parseVersionedSelector(value: string) {
+  const [, digest, path] = selectorPattern.exec(value) ?? [];
+  return digest && path ? { digest, path } : null;
+}
+
+type OutlineSelection =
+  | { mode: 'sections' }
+  | {
+      mode: 'provisions';
+      offset: number;
+      limit: number;
+      section?: NonNullable<ReturnType<typeof parseVersionedSelector>>;
+    };
+
+function outlineSections(tree: ContentTree, nodes: LocatedNode[], provisions: LocatedNode[]) {
+  const sections = new Set(
+    nodes.filter((part) => headingKinds.has(part.node.kind) && part.addressable),
+  );
   if (provisions.length === 0) {
     const groups = new Set([
       'TekstGruppe',
@@ -60,18 +74,42 @@ export function getOutline(tree: ContentTree) {
       'Indledning',
       'Rykningsklausul',
     ]);
-    sections.push(...nodes.filter((part) => groups.has(part.node.kind)));
-    sections.sort((left, right) => left.start - right.start);
-    if (sections.length === 0) {
-      sections.push(
-        ...nodes.filter((part) => part.node.kind === 'DokumentIndhold' && part.end > part.start),
-      );
+    for (const part of nodes) {
+      if (groups.has(part.node.kind)) sections.add(part);
+    }
+    if (sections.size === 0) {
+      for (const part of nodes) {
+        if (part.node.kind === 'DokumentIndhold' && part.end > part.start) sections.add(part);
+      }
+    }
+  } else {
+    for (const provision of provisions) {
+      let path = provision.path;
+      let container: LocatedNode | undefined;
+      while (path !== 'body') {
+        path = path.slice(0, path.lastIndexOf('.'));
+        const parent = tree.nodes.get(path);
+        if (parent && headingKinds.has(parent.node.kind)) break;
+        if (parent?.node.kind === 'DokumentIndhold' || parent?.node.kind === 'body') {
+          container ??= parent;
+        }
+      }
+      if (path === 'body' && container) sections.add(container);
     }
   }
-  return {
+  return nodes.filter((part) => sections.has(part));
+}
+
+/** Summarize source sections and build provision rows only for the requested page. */
+export function getOutline(tree: ContentTree, selection: OutlineSelection) {
+  const nodes = [...tree.nodes.values()];
+  const provisions = nodes.filter((part) => part.addressable && part.node.kind === 'Paragraf');
+  const sections = outlineSections(tree, nodes, provisions);
+  const outline = {
     kind: 'lex_dania' as const,
     sections: sections.map((part) => {
-      const nested = provisions.filter((provision) => provision.path.startsWith(`${part.path}.`));
+      const prefix = `${part.path}.`;
+      const nested = provisions.filter((provision) => provision.path.startsWith(prefix));
       const first = nested[0]?.node.label;
       const last = nested.at(-1)?.node.label;
       return {
@@ -81,11 +119,6 @@ export function getOutline(tree: ContentTree) {
         ...(last && { last_provision: last }),
       };
     }),
-    provisions: provisions.map((part) => ({
-      ...partSummary(tree, part),
-      headings: part.headings,
-      paragraph_count: childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk').length,
-    })),
     annexes: nodes
       .filter(({ node }) => annexKinds.has(node.kind))
       .map((part) => partSummary(tree, part)),
@@ -97,6 +130,35 @@ export function getOutline(tree: ContentTree) {
       })
       .map((part) => partSummary(tree, part)),
     body_selector: selector(tree, 'body'),
+  };
+  if (selection.mode === 'sections') return { outline, page: null, notices: [] };
+  const { section, offset, limit } = selection;
+  if (section && section.digest !== tree.digest) {
+    throw conflict('Document text or revision changed since the section selector was issued.', {
+      reason: 'selector_changed',
+    });
+  }
+  if (section && !sections.some(({ path }) => path === section.path)) {
+    throw validationError('Use a selector from the sections of this outline.', {
+      reason: 'invalid_outline_request',
+    });
+  }
+  const prefix = section && `${section.path}.`;
+  const rowsInScope = prefix
+    ? provisions.filter(({ path }) => path.startsWith(prefix))
+    : provisions;
+  const { rows, page, notices } = graphPage(rowsInScope, offset, limit);
+  return {
+    outline: {
+      ...outline,
+      provisions: rows.map((part) => ({
+        ...partSummary(tree, part),
+        headings: part.headings,
+        paragraph_count: childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk').length,
+      })),
+    },
+    page,
+    notices,
   };
 }
 
@@ -140,25 +202,17 @@ function lowerBound(positions: number[], target: number): number {
 /** Read one page with Unicode code point offsets, favoring original block boundaries. */
 export function selectText(tree: ContentTree, requested: string, offset = 0, limit = pageSize) {
   validateTextSelector(requested, offset);
-  const pinned = selectorPattern.exec(requested);
-  if (pinned && pinned[1] !== tree.digest) {
+  const pinned = parseVersionedSelector(requested);
+  if (pinned && pinned.digest !== tree.digest) {
     throw conflict('Document text or revision changed since the selector was issued.', {
       reason: 'selector_changed',
     });
   }
-  const path = pinned?.[2] ?? 'body';
+  const path = pinned?.path ?? 'body';
   const part = tree.nodes.get(path);
   if (!part)
     return { kind: 'not_found' as const, selector: requested, guidance: missingAddressGuidance };
   const total = part.end - part.start;
-  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
-    throw validationError(
-      'Text pagination requires a valid code point offset and a positive integer limit.',
-      {
-        reason: 'invalid_provision_request',
-      },
-    );
-  }
   const maxEnd = Math.min(offset + limit, total);
   let end = maxEnd;
   if (maxEnd < total) {

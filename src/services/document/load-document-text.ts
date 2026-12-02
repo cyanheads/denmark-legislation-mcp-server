@@ -7,21 +7,19 @@ import { JsonRpcErrorCode, McpError, serviceUnavailable } from '@cyanheads/mcp-t
 
 import type { ContentTree } from '../document-text/content-tree.js';
 import { parseLegacyHtml } from '../document-text/legacy-html.js';
-import { parseLexDania } from '../document-text/lex-dania.js';
+import { type ParsedLexDania, parseLexDania } from '../document-text/lex-dania.js';
 import { parseAccession } from '../eli/identifier.js';
 import type { EliMetadata } from '../eli/metadata.js';
 import { xml } from '../eli/xml.js';
 import { type RequestContext, sourceRevision } from '../retsinformation-http/source.js';
-import { websiteDocument } from '../website/document.js';
+import { type WebsiteDocument, websiteDocument } from '../website/document.js';
 
-type ParsedXml = ReturnType<typeof parseLexDania>;
-type WebsiteDocument = NonNullable<Awaited<ReturnType<typeof websiteDocument>>>;
 type WebsiteMetadata = Omit<WebsiteDocument, 'documentHtml' | 'caseHistoryReferenceGroup'>;
 type Entry = {
   revision: number;
   expiresAtMs: number;
   accession: string;
-  parsed?: ParsedXml;
+  parsed?: ParsedLexDania;
   tree?: ContentTree;
   website?: WebsiteMetadata;
   notices: string[];
@@ -90,7 +88,7 @@ export async function loadDocumentText(
   request: RequestContext,
   readBody: boolean,
 ): Promise<{
-  parsed?: ParsedXml;
+  parsed?: ParsedLexDania;
   tree?: ContentTree;
   website?: WebsiteMetadata;
   notices: string[];
@@ -121,7 +119,7 @@ export async function loadDocumentText(
             accession: accession || '',
             parsed,
             notices: [],
-            ...(parsed.tree && { tree: parsed.tree }),
+            ...(parsed.kind === 'lex_dania' && { tree: parsed.tree }),
           };
           if (revision === sourceRevision() && graph.document.accession && accession)
             remember(path, entry);
@@ -179,34 +177,19 @@ export async function loadDocumentText(
         );
       }
       const {
-        id,
-        accessionNumber,
-        shortName,
-        title,
-        isHistorical,
-        historicalDate,
-        historicalCauseId,
-        historicalCauseNote,
+        documentHtml: _html,
+        caseHistoryReferenceGroup: _history,
+        ...websiteMetadata
       } = website;
-      const websiteMetadata = {
-        id,
-        accessionNumber,
-        shortName,
-        title,
-        isHistorical,
-        historicalDate,
-        historicalCauseId,
-        historicalCauseNote,
-      };
       if (
         graph.document.accession &&
-        graph.document.accession === accessionNumber &&
+        graph.document.accession === websiteMetadata.accessionNumber &&
         revision === sourceRevision()
       ) {
         remember(path, {
           revision,
           expiresAtMs: Date.now() + cacheLifetimeMs,
-          accession: accessionNumber,
+          accession: websiteMetadata.accessionNumber,
           ...(parsed && { parsed }),
           tree,
           website: websiteMetadata,

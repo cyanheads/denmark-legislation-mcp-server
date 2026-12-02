@@ -4,11 +4,12 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { McpError, serviceUnavailable, validationError } from '@cyanheads/mcp-ts-core/errors';
 
 import { normalizeProvisionAddress } from '../document-text/provision-address.js';
 import type { RequestContext } from '../retsinformation-http/source.js';
 import { search } from '../website/search.js';
+import { consolidationLineage } from './consolidation-lineage.js';
 import {
   type DocumentSummary,
   documentSummarySchema,
@@ -65,11 +66,6 @@ export const resolutionMissSchema = z
       .describe('Exact number of popular-title matches from the source.'),
   })
   .describe('Lookup miss and available recovery paths.');
-
-/** Public document identity result, without the internal graph. */
-export const resolutionSchema = z
-  .discriminatedUnion('found', [resolutionSuccessSchema, resolutionMissSchema])
-  .describe('Document resolution result.');
 
 type Match = z.infer<typeof resolutionSuccessSchema>;
 type Miss = z.infer<typeof resolutionMissSchema>;
@@ -138,6 +134,7 @@ type Traversal = { found: true; graph: EliMetadata; hops: Eli[] } | CitationMiss
 async function consolidation(
   start: EliMetadata,
   request: RequestContext,
+  sameAct = consolidationLineage(request),
   load = metadata,
 ): Promise<Traversal> {
   let graph = start;
@@ -148,18 +145,20 @@ async function consolidation(
     const successors = graph.relations.consolidated_by ?? [];
     if (successors.length === 0) return { found: true, graph, hops };
 
-    const candidates = await Promise.all(
+    const linked = await Promise.all(
       successors.map(async (successor) => {
-        if (visited.has(successor.eli_path))
-          throw sourceUnavailable('Retsinformation returned a cycle in the consolidation links.');
         const candidate = await load(successor, request);
         if (!candidate)
           throw sourceUnavailable(
             'Retsinformation did not return metadata for a linked consolidation.',
           );
-        return candidate;
+        return (await sameAct(graph, candidate)) ? candidate : null;
       }),
     );
+    const candidates = linked.filter((candidate) => candidate !== null);
+    if (candidates.length === 0) return { found: true, graph, hops };
+    if (candidates.some((candidate) => visited.has(candidate.document.eli_path)))
+      throw sourceUnavailable('Retsinformation returned a cycle in the consolidation links.');
     const [next] = candidates;
     if (candidates.length !== 1 || !next) {
       return {
@@ -232,8 +231,9 @@ export const citationLookupSchema = z
     resolutionMissSchema
       .extend({
         ...itemFields,
+        retryable: z.boolean().optional().describe('Whether repeating the failed lookup can help.'),
         reason: z
-          .enum(['not_found', 'ambiguous', 'invalid_identifier'])
+          .enum(['not_found', 'ambiguous', 'invalid_identifier', 'source_unavailable'])
           .describe('Reason this citation did not resolve.'),
       })
       .describe('Citation miss and suggested next action.'),
@@ -267,6 +267,7 @@ export function lookupCitations(
 ): Promise<CitationLookup[]> {
   const reads = new Map<string, Promise<Lookup>>();
   const canonical = new Map<string, Promise<EliMetadata | null>>();
+  const sameAct = consolidationLineage(request);
   function load(eli: string | Eli, context: RequestContext) {
     const key = typeof eli === 'string' ? eli : eli.eli_path;
     const cached = canonical.get(key);
@@ -279,7 +280,7 @@ export function lookupCitations(
   async function lookup(identifier: Identifier): Promise<Lookup> {
     const initial = await anchor(identifier, request, load);
     if (!initial.found) return initial;
-    const end = await consolidation(initial.graph, request, load);
+    const end = await consolidation(initial.graph, request, sameAct, load);
     if (!end.found) return end;
     const { eli_path, eli_uri } = initial.graph.document;
     return {
@@ -307,14 +308,31 @@ export function lookupCitations(
         pending = lookup(identifier);
         reads.set(key, pending);
       }
-      const result = await pending;
-      if (!result.found) return { ...result, ...item };
-      const { matched, hops, ...publicFields } = result;
-      return {
-        ...publicFields,
-        ...item,
-        resolved_from: { input: citation, matched, consolidation_hops: hops },
-      };
+      try {
+        const result = await pending;
+        if (!result.found) return { ...result, ...item };
+        const { matched, hops, ...publicFields } = result;
+        return {
+          ...publicFields,
+          ...item,
+          resolved_from: { input: citation, matched, consolidation_hops: hops },
+        };
+      } catch (error) {
+        request.signal.throwIfAborted();
+        if (!(error instanceof McpError) || error.data?.reason !== 'source_unavailable')
+          throw error;
+        const { retryable } = error.data;
+        return {
+          ...item,
+          found: false,
+          reason: 'source_unavailable',
+          ...(typeof retryable === 'boolean' && { retryable }),
+          guidance:
+            retryable === true
+              ? 'Repeat dklaw_lookup_citation later with this citation.'
+              : 'Open the cited document on Retsinformation to check its legal identifiers and links.',
+        };
+      }
     }),
   );
 }

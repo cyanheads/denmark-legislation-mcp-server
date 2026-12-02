@@ -2,8 +2,8 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
-import { dklawListReference } from '@/mcp-server/tools/definitions/dklaw-list-reference.tool.js';
-import { dklawSearchDocuments } from '@/mcp-server/tools/definitions/dklaw-search-documents.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
+import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
 import {
   expectFailure,
   origin,
@@ -45,8 +45,8 @@ it('passes repeated type keys, normalizes filters and exposes the second page', 
     status: 'all' as const,
     limit: 2,
   };
-  const first = await runToolContract(dklawSearchDocuments, input);
-  const second = await runToolContract(dklawSearchDocuments, { ...input, page: 1 });
+  const first = await runToolContract(searchDocumentsTool, input);
+  const second = await runToolContract(searchDocumentsTool, { ...input, page: 1 });
   expect(calls.map((url) => url.pathname)).toEqual(['/api/documentsearch', '/api/documentsearch']);
   expect([...(calls[0]?.searchParams ?? [])]).toEqual([
     ['t', 'ældre'],
@@ -106,11 +106,11 @@ it('distinguishes zero results and a page past the end, preserving the applied c
       return Response.json({ isError: true, resultCount: 0, pageCount: 0, documents: [] });
     return searchResponse([searchRow(1)], 2, 1);
   });
-  const zero = await runToolContract(dklawSearchDocuments, {
+  const zero = await runToolContract(searchDocumentsTool, {
     query: 'lov nr. 502 af 23. maj 2018',
     limit: 200,
   });
-  const past = await runToolContract(dklawSearchDocuments, { page: 99, limit: 100 });
+  const past = await runToolContract(searchDocumentsTool, { page: 99, limit: 100 });
   expect(calls.map((url) => [url.searchParams.get('page'), url.searchParams.get('ps')])).toEqual([
     ['0', '100'],
     ['99', '100'],
@@ -137,7 +137,7 @@ it('distinguishes zero results and a page past the end, preserving the applied c
 
 it('returns zero for an empty type intersection without a request', async () => {
   const calls = stubHttp(() => Response.error());
-  const result = await runToolContract(dklawSearchDocuments, {
+  const result = await runToolContract(searchDocumentsTool, {
     document_types: ['lovh'],
     classification: 'decisions',
   });
@@ -150,6 +150,72 @@ it('returns zero for an empty type intersection without a request', async () => 
   expect(calls).toEqual([]);
 });
 
+it.each([
+  { page: 99, limit: 150, first: 9901, count: 100 },
+  { page: 333, limit: 30, first: 9991, count: 10 },
+])(
+  'serves the reachable end of the result window for $limit rows per page',
+  async ({ page, limit, first, count }) => {
+    const calls = stubHttp((url) => {
+      const size = Number(url.searchParams.get('ps'));
+      const start = Number(url.searchParams.get('page')) * size;
+      if (start + size > 10_000)
+        return Response.json({ isError: true, resultCount: 0, pageCount: 0, documents: [] });
+      return searchResponse(
+        Array.from({ length: size }, (_, i) => searchRow(start + i + 1)),
+        12_345,
+        size,
+      );
+    });
+    const result = await runToolContract(searchDocumentsTool, { query: 'lov', limit, page });
+    expect(result.structuredContent).toMatchObject({
+      total: 12_345,
+      page,
+      limit: Math.min(limit, 100),
+      next_page: null,
+      has_more: false,
+      notices: expect.arrayContaining([expect.stringContaining('10,000')]),
+    });
+    const documents = searchDocumentsTool.output.parse(result.structuredContent).documents;
+    expect(documents.map((row) => row.eli_path)).toEqual(
+      Array.from({ length: count }, (_, i) => `/eli/lta/1999/${first + i}`),
+    );
+    expect(rendered(result).join('\n')).toContain('10,000');
+    expect(rendered(result).join('\n')).toContain('"next_page": null');
+    expect(calls).toHaveLength(1);
+  },
+);
+
+it('rejects an unreachable page before fetching', async () => {
+  const calls = stubHttp(() => Response.error());
+  const result = await runToolContract(searchDocumentsTool, {
+    query: 'lov',
+    page: 1000,
+    limit: 10,
+  });
+  expectFailure(result, JsonRpcErrorCode.ValidationError, 'invalid_filter', 'narrow');
+  expect(rendered(result).join('\n')).toContain('10,000');
+  expect(calls).toHaveLength(0);
+});
+
+it.each([
+  [9990, 0],
+  [9995, 5],
+  [10_000, 10],
+])('keeps the true last page when all %i matches fit inside the window', async (total, count) => {
+  stubHttp(() =>
+    searchResponse(
+      Array.from({ length: total - 9900 }, (_, index) => searchRow(9901 + index)),
+      total,
+      100,
+    ),
+  );
+  const result = await runToolContract(searchDocumentsTool, { page: 333, limit: 30 });
+  expect(result.structuredContent).toMatchObject({ total, next_page: null, has_more: false });
+  expect(searchDocumentsTool.output.parse(result.structuredContent).documents).toHaveLength(count);
+  expect(rendered(result).join('\n')).not.toContain('Only the first 10,000');
+});
+
 it('returns all 100 rows when the requested page reaches the cap', async () => {
   const calls = stubHttp(() =>
     searchResponse(
@@ -158,14 +224,14 @@ it('returns all 100 rows when the requested page reaches the cap', async () => {
       100,
     ),
   );
-  const result = await runToolContract(dklawSearchDocuments, { limit: 100 });
+  const result = await runToolContract(searchDocumentsTool, { limit: 100 });
   expect(result.structuredContent).toMatchObject({
     total: 101,
     limit: 100,
     next_page: 1,
     notices: [],
   });
-  expect(dklawSearchDocuments.output.parse(result.structuredContent).documents).toHaveLength(100);
+  expect(searchDocumentsTool.output.parse(result.structuredContent).documents).toHaveLength(100);
   expect(rendered(result).join('\n')).toContain(
     `[${origin}/eli/lta/1999/100](<${origin}/eli/lta/1999/100>)`,
   );
@@ -182,7 +248,7 @@ it.each([
 ])('rejects invalid filters before fetching: %j', async (input) => {
   const calls = stubHttp(() => Response.error());
   expectFailure(
-    await runToolContract(dklawSearchDocuments, input),
+    await runToolContract(searchDocumentsTool, input),
     JsonRpcErrorCode.ValidationError,
     'invalid_filter',
     'dklaw_list_reference',
@@ -193,7 +259,7 @@ it.each([
 it('reports pagination drift as source unavailability', async () => {
   stubHttp(() => searchResponse([], 1, 25));
   expectFailure(
-    await runToolContract(dklawSearchDocuments, {}),
+    await runToolContract(searchDocumentsTool, {}),
     JsonRpcErrorCode.ServiceUnavailable,
     'source_unavailable',
     'Retry later',
@@ -205,7 +271,7 @@ it('reports rate limiting after the configured retry', async () => {
   const calls = stubHttp(
     () => new Response(null, { status: 429, headers: { 'Retry-After': '1' } }),
   );
-  const result = runToolContract(dklawSearchDocuments, {});
+  const result = runToolContract(searchDocumentsTool, {});
   await vi.advanceTimersByTimeAsync(4000);
   expectFailure(
     await result,
@@ -233,13 +299,13 @@ it.each([
   ['coverage', { scope: 'lex_dania', meaning: expect.stringContaining('2007-09-24') }],
 ] as const)('lists %s offline with equivalent formatted rows', async (topic, expected) => {
   const calls = stubHttp(() => Response.error());
-  const result = await runToolContract(dklawListReference, { topic });
+  const result = await runToolContract(listReferenceTool, { topic });
   expect(result.structuredContent).toMatchObject({
     topic,
     entries: expect.arrayContaining([expect.objectContaining(expected)]),
   });
   const [data, source] = rendered(result);
-  const { entries, source: sourceUrl } = dklawListReference.output.parse(result.structuredContent);
+  const { entries, source: sourceUrl } = listReferenceTool.output.parse(result.structuredContent);
   const encoded = { topic, entries };
   expect(data).toBe(`\`\`\`json\n${JSON.stringify(encoded, null, 2)}\n\`\`\``);
   expect(source).toBe(`source: [${sourceUrl}](<${sourceUrl}>)`);

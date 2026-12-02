@@ -2,7 +2,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
-import { dklawTrackChanges } from '@/mcp-server/tools/definitions/track-changes.tool.js';
+import { trackChangesTool } from '@/mcp-server/tools/definitions/track-changes.tool.js';
 import {
   expectFailure,
   origin,
@@ -41,9 +41,9 @@ it('pages an old publication window across website pages and preserves the exact
     return searchResponse(source.slice(offset, offset + size), source.length, size);
   });
   const input = { ...yearEnd, document_types: ['lovh', 'lbk'], medium: 'lta' as const, limit: 2 };
-  const first = await runToolContract(dklawTrackChanges, input);
-  const after = await runToolContract(dklawTrackChanges, { ...input, offset: 2, limit: 108 });
-  const past = await runToolContract(dklawTrackChanges, { ...input, offset: 101 });
+  const first = await runToolContract(trackChangesTool, input);
+  const after = await runToolContract(trackChangesTool, { ...input, offset: 2, limit: 108 });
+  const past = await runToolContract(trackChangesTool, { ...input, offset: 101 });
   expect(first.structuredContent).toMatchObject({
     total: 101,
     limit: 2,
@@ -66,7 +66,7 @@ it('pages an old publication window across website pages and preserves the exact
     next_offset: null,
     notices: [expect.stringContaining('clamped')],
   });
-  expect(dklawTrackChanges.output.parse(after.structuredContent).items).toHaveLength(99);
+  expect(trackChangesTool.output.parse(after.structuredContent).items).toHaveLength(99);
   expect(past.structuredContent).toMatchObject({
     items: [],
     total: 101,
@@ -92,7 +92,7 @@ it.each([false, true])('reconciles a drifting count once (persistent: %s)', asyn
       return searchResponse([publication(1), publication(2)], 2, size);
     return searchResponse([publication(1)], 1, size);
   });
-  const result = await runToolContract(dklawTrackChanges, { ...yearEnd, medium: '  ' });
+  const result = await runToolContract(trackChangesTool, { ...yearEnd, medium: '  ' });
   expect(calls.every((url) => !url.searchParams.has('ppm'))).toBe(true);
   expect(calls).toHaveLength(6);
   if (persistent) {
@@ -128,7 +128,7 @@ it('narrows an old publication window when the equivalent ascending index exceed
     const matching = rows.slice(start);
     return searchResponse(matching.slice(offset, offset + size), matching.length, size);
   });
-  const result = await runToolContract(dklawTrackChanges, {
+  const result = await runToolContract(trackChangesTool, {
     from: '1999-01-01',
     to: '1999-12-31',
     limit: 2,
@@ -150,7 +150,7 @@ it('narrows an old publication window when the equivalent ascending index exceed
 
 it('returns a covered publication window with no rows and avoids a slice read', async () => {
   const calls = stubHttp(() => searchResponse([publication(202, '01/01/2000')], 1, 1));
-  const result = await runToolContract(dklawTrackChanges, yearEnd);
+  const result = await runToolContract(trackChangesTool, yearEnd);
   expect(result.structuredContent).toMatchObject({
     items: [],
     total: 0,
@@ -177,9 +177,9 @@ it('retains the sparse Atom record and reports coverage from entry dates', async
     });
   });
   const input = { from: '2024-01-31', to: '2024-02-04', kind: 'changed' as const, limit: 1 };
-  const first = await runToolContract(dklawTrackChanges, input);
-  const second = await runToolContract(dklawTrackChanges, { ...input, offset: 1 });
-  const empty = await runToolContract(dklawTrackChanges, { ...input, medium: 'ltb' });
+  const first = await runToolContract(trackChangesTool, input);
+  const second = await runToolContract(trackChangesTool, { ...input, offset: 1 });
+  const empty = await runToolContract(trackChangesTool, { ...input, medium: 'ltb' });
   expect(first.structuredContent).toMatchObject({
     total: 2,
     next_offset: 1,
@@ -191,7 +191,7 @@ it('retains the sparse Atom record and reports coverage from entry dates', async
       available_to: '2024-02-04',
     },
   });
-  expect(dklawTrackChanges.output.parse(first.structuredContent).items).toEqual([
+  expect(trackChangesTool.output.parse(first.structuredContent).items).toEqual([
     {
       eli_path: '/eli/lta/2024/12',
       eli_uri: `${origin}/eli/lta/2024/12`,
@@ -245,7 +245,7 @@ it('uses eligible daily data, deduplicates before filtering and accounts for unk
         : []),
     ]);
   });
-  const pending = runToolContract(dklawTrackChanges, {
+  const pending = runToolContract(trackChangesTool, {
     from: '2029-02-02',
     to: '2029-02-03',
     kind: 'changed',
@@ -283,7 +283,7 @@ it.each([
 ])('returns recovery for conflicting filters or dates', async (input) => {
   const calls = stubHttp(() => Response.error());
   expectFailure(
-    await runToolContract(dklawTrackChanges, input),
+    await runToolContract(trackChangesTool, input),
     JsonRpcErrorCode.ValidationError,
     'invalid_filter',
     'Check the date range',
@@ -295,7 +295,7 @@ it('retains the rate limit error when the requested fallback is too old', async 
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2029-02-05T12:00:00Z'));
   const calls = stubHttp(() => new Response(null, { status: 429 }));
-  const pending = runToolContract(dklawTrackChanges, { ...yearEnd, kind: 'changed' });
+  const pending = runToolContract(trackChangesTool, { ...yearEnd, kind: 'changed' });
   await vi.advanceTimersByTimeAsync(4000);
   expectFailure(
     await pending,
@@ -318,7 +318,7 @@ it('reports source failure before daily rollover when Atom XML is unrecognized',
         headers: { 'Content-Type': 'application/atom+xml' },
       }),
   );
-  const result = await runToolContract(dklawTrackChanges, {
+  const result = await runToolContract(trackChangesTool, {
     from: '2029-02-05',
     to: '2029-02-05',
     kind: 'changed',

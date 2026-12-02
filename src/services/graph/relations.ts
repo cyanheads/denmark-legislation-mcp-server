@@ -17,11 +17,11 @@ import {
   graphPage,
   publicResolution,
 } from './graph-page.js';
-import { type RelationRow, websiteReferences } from './website-references.js';
+import { graphRelationSchema, type RelationRow, websiteReferences } from './website-references.js';
 
 /** Relationship filters after defaults are applied. */
 export const relationFiltersSchema = z.object({
-  relation: relationSchema
+  relation: graphRelationSchema
     .optional()
     .describe(
       'Return only this relationship kind. Omit to read all groups in relationship enum order.',
@@ -34,7 +34,8 @@ export const relationFiltersSchema = z.object({
     ),
 });
 type Filters = z.infer<typeof relationFiltersSchema>;
-const typedRelations = new Set<Relation>(['subordinate', 'decision', 'ombudsman']);
+const typedRelations = ['subordinate', 'decision', 'ombudsman'] as const;
+const typedRelationSet = new Set<RelationRow['relation']>(typedRelations);
 const subordinateCodes = new Set([
   'BEKH',
   'BEKC',
@@ -82,7 +83,6 @@ export async function getDocumentRelations(
   const { metadata } = resolved;
   const website = await available(async () => {
     const id = await internalId(metadata, request, cachedXmlId(resolved.document.eli_path));
-    if (id === null) return null;
     return websiteReferences(id, true, request);
   }, request);
   const coverage: GraphCoverage = {
@@ -101,21 +101,22 @@ export async function getDocumentRelations(
   }
 
   const sourceRows = website?.rows ?? [];
+  const sourceGroups = Object.groupBy(sourceRows, (row) => row.relation);
   const byTarget = new Map<string, DocumentSummary>([
     [resolved.document.eli_path, resolved.document],
   ]);
   const typed = new Set<string>();
   for (const row of sourceRows) {
-    const { relation, paragraph: _, source: _source, ...document } = row;
+    const { relation, celex: _celex, paragraph: _, source: _source, ...document } = row;
     if (!byTarget.has(row.eli_path)) byTarget.set(row.eli_path, document);
-    if (typedRelations.has(relation)) typed.add(row.eli_path);
+    if (typedRelationSet.has(relation)) typed.add(row.eli_path);
   }
   for (const relation of typedRelations)
     for (const target of metadata.relations[relation] ?? []) typed.add(target.eli_path);
 
   const fallbackGroups = !website || website.unknownGroups.length > 0;
   const basis = metadata.relations.basis_for ?? [];
-  const categorized = new Map<Relation, RelationRow[]>();
+  const categorized = new Map<RelationRow['relation'], RelationRow[]>();
   if (fallbackGroups) {
     for (const target of basis.toSorted((a, b) => a.eli_path.localeCompare(b.eli_path))) {
       if (typed.has(target.eli_path)) continue;
@@ -136,13 +137,13 @@ export async function getDocumentRelations(
   const all: RelationRow[] = [];
   let unknownStatus = false;
   let unknownType = false;
-  const relations = input.relation ? [input.relation] : relationSchema.options;
+  const relations = input.relation ? [input.relation] : graphRelationSchema.options;
   for (const relation of relations) {
-    const rows = sourceRows.filter((row) => row.relation === relation);
+    const rows = sourceGroups[relation] ?? [];
     const represented = new Set(rows.map((row) => row.eli_path));
-    for (const target of (metadata.relations[relation] ?? []).toSorted((a, b) =>
-      a.eli_path.localeCompare(b.eli_path),
-    )) {
+    const predicate = relationSchema.safeParse(relation).data;
+    const targets = predicate ? (metadata.relations[predicate] ?? []) : [];
+    for (const target of targets.toSorted((a, b) => a.eli_path.localeCompare(b.eli_path))) {
       if (
         represented.has(target.eli_path) ||
         (relation === 'basis_for' && typed.has(target.eli_path))
@@ -153,7 +154,7 @@ export async function getDocumentRelations(
         ...target,
         ...known,
         relation,
-        source: { kind: 'eli_json_ld', predicate: relation },
+        source: { kind: 'eli_json_ld', predicate },
       });
       if (website) coverage.source = 'website_references_and_eli';
     }
@@ -162,19 +163,21 @@ export async function getDocumentRelations(
     rows.push(...classified);
     const fingerprints = new Set<string>();
     for (const row of rows) {
+      if (relation === 'shares_eu_implementation' && row.eli_path === resolved.document.eli_path)
+        continue;
       if (input.status === 'current' && (relation === 'subordinate' || relation === 'basis_for')) {
         if (row.current_text !== true) {
           if (row.current_text === undefined) unknownStatus = true;
           continue;
         }
       }
-      const key = JSON.stringify([row.eli_path, row.paragraph]);
+      const key = JSON.stringify([row.eli_path, row.paragraph, row.celex]);
       if (fingerprints.has(key)) continue;
       fingerprints.add(key);
       all.push(row);
     }
     if (
-      typedRelations.has(relation) &&
+      typedRelationSet.has(relation) &&
       fallbackGroups &&
       basis.some((target) => !typed.has(target.eli_path))
     ) {

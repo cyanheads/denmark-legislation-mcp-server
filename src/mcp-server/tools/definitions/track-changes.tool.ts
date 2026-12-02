@@ -1,6 +1,6 @@
 /**
  * @fileoverview Page publications or recorded changes within a Danish calendar-date window.
- * @module mcp-server/tools/definitions/track-changes
+ * @module mcp-server/tools/definitions/track-changes.tool
  */
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
@@ -39,7 +39,10 @@ const filterFields = {
     .optional()
     .describe('Filter changed documents. Default includes content changes and removals.'),
 };
-export const dklawTrackChanges = tool('dklaw_track_changes', {
+
+/** List publications or source-recorded changes within an inclusive Copenhagen date window. */
+export const trackChangesTool = tool('dklaw_track_changes', {
+  title: 'Track Danish legislation changes',
   description:
     'List Danish publications or changes in an inclusive date window. Publication dates come from website search. Changed documents come from the Atom feed, which records only the latest change per document. Use the returned coverage to interpret incomplete windows and next_offset to continue.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

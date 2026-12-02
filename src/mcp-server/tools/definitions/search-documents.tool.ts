@@ -1,20 +1,27 @@
 /**
  * @fileoverview Search Retsinformation for Danish legislation and related public documents.
- * @module mcp-server/tools/definitions/dklaw-search-documents.tool
+ * @module mcp-server/tools/definitions/search-documents.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { parseIdentifier } from '@/services/eli/identifier.js';
-import { classificationSchema, resolveTypeFilters } from '@/services/reference/document-types.js';
-import { resolveMinistry } from '@/services/reference/ministries.js';
-import { requestContext } from '@/services/retsinformation-http/source.js';
-import { search, searchDocumentSchema } from '@/services/website/search.js';
+import { parseIdentifier } from '../../../services/eli/identifier.js';
+import {
+  classificationSchema,
+  resolveTypeFilters,
+} from '../../../services/reference/document-types.js';
+import { resolveMinistry } from '../../../services/reference/ministries.js';
+import { requestContext } from '../../../services/retsinformation-http/source.js';
+import {
+  maxSearchPageSize,
+  search,
+  searchDocumentSchema,
+  searchWindowSize,
+} from '../../../services/website/search.js';
 
 const source = 'https://www.retsinformation.dk/api/documentsearch';
 const defaultLimit = 25;
-const maxLimit = 100;
 const statusSchema = z.enum(['current', 'all']);
 const orderSchema = z.enum(['relevance', 'newest']);
 const isoDateSchema = z.iso.date();
@@ -47,8 +54,8 @@ const appliedFiltersSchema = z
   .describe('Normalized filters sent to Retsinformation, including defaults.');
 
 /** Search Danish legislation and related records and return a page of canonical ELI links. */
-export const dklawSearchDocuments = tool('dklaw_search_documents', {
-  title: 'Search Danish Legislation',
+export const searchDocumentsTool = tool('dklaw_search_documents', {
+  title: 'Search Danish legislation',
   description:
     'Search Retsinformation using Danish terms, an exact popular title, document types, a ministry, a CELEX identifier, or dates. Results carry canonical ELI links for dklaw_get_document. Use dklaw_list_reference to find exact document types and ministries. Use dklaw_lookup_citation to resolve a known Danish citation.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -124,7 +131,9 @@ export const dklawSearchDocuments = tool('dklaw_search_documents', {
       .int()
       .nonnegative()
       .default(0)
-      .describe('Zero-based result page. Start at 0 and use next_page to continue.'),
+      .describe(
+        'Zero-based page within the first 10,000 matches. Start at 0 and follow next_page.',
+      ),
     limit: z
       .int()
       .positive()
@@ -142,7 +151,7 @@ export const dklawSearchDocuments = tool('dklaw_search_documents', {
       .nonnegative()
       .nullable()
       .describe('Next zero-based page, or null when no page follows.'),
-    has_more: z.boolean().describe('Whether the source reports a page after this one.'),
+    has_more: z.boolean().describe('Whether another page is reachable with these filters.'),
     source: z.string().describe('Retsinformation search endpoint.'),
   }),
   enrichment: {
@@ -160,9 +169,9 @@ export const dklawSearchDocuments = tool('dklaw_search_documents', {
     {
       reason: 'invalid_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The search term contains unsupported punctuation or a filter value is unknown, malformed, or reversed.',
+      when: 'The search term contains unsupported punctuation, a filter is unknown, malformed or reversed, or the page starts beyond the result window.',
       recovery:
-        'Use dklaw_list_reference to check the accepted vocabulary and retry with valid filters.',
+        'Use dklaw_list_reference to check the accepted vocabulary. For a search beyond 10,000 matches, narrow the filters and restart at page 0.',
       retryable: false,
     },
     {
@@ -189,7 +198,13 @@ export const dklawSearchDocuments = tool('dklaw_search_documents', {
     const celex = input.celex?.replace(/^CELEX:\s*/iu, '').toUpperCase() || undefined;
     const { year_from: yearFrom, year_to: yearTo, classification, status, order, page } = input;
     const publishedFrom = input.published_from || undefined;
-    const limit = Math.min(input.limit, maxLimit);
+    const limit = Math.min(input.limit, maxSearchPageSize);
+    if (page * limit >= searchWindowSize) {
+      throw ctx.fail(
+        'invalid_filter',
+        'The requested page starts outside the first 10,000 matches. Narrow the year, document type, ministry, or published_from and restart at page 0.',
+      );
+    }
 
     if (query && unsupportedSearchCharacters.test(query)) {
       throw ctx.fail(
@@ -272,8 +287,14 @@ export const dklawSearchDocuments = tool('dklaw_search_documents', {
         notices.push('Resolve the citation directly with dklaw_lookup_citation.');
       }
     }
+    const atWindowEnd = (page + 1) * limit >= searchWindowSize;
+    if (atWindowEnd && result.total > searchWindowSize) {
+      notices.push(
+        'Only the first 10,000 matches are reachable. Narrow the year, document type, ministry, or published_from and restart at page 0.',
+      );
+    }
     ctx.enrich({ total: result.total, applied_filters: appliedFilters, notices });
-    const hasMore = page + 1 < result.pageCount;
+    const hasMore = !atWindowEnd && page + 1 < result.pageCount;
     return {
       documents: result.documents,
       page,

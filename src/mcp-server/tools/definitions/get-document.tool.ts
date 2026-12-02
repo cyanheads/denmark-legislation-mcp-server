@@ -9,6 +9,7 @@ import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import {
   additionalMetadata,
   documentIdentity,
+  optionalSuccessor,
   parliamentaryHistory,
   pendingAmendments,
   relationCounts,
@@ -25,6 +26,7 @@ import {
 import {
   getOutline,
   legacyTextGuidance,
+  parseVersionedSelector,
 } from '../../../services/document-text/document-text-service.js';
 import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
@@ -33,7 +35,7 @@ import { requestContext } from '../../../services/retsinformation-http/source.js
 export const getDocumentTool = tool('dklaw_get_document', {
   title: 'Get Danish legal document',
   description:
-    'Read Retsinformation metadata, source links, pending amendments, and the outline of a Danish legal document. Read outline text with dklaw_get_provisions using the selected outline selector, the returned canonical ELI as document, and version as_given. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
+    'Read Retsinformation metadata, source links, pending amendments, and section selectors. Request outline provisions for a page of exact provision selectors. Use the returned canonical ELI as document and version as_given to continue paging or read text with dklaw_get_provisions. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     document: documentInput,
@@ -47,9 +49,45 @@ export const getDocumentTool = tool('dklaw_get_document', {
       .max(1)
       .optional()
       .describe('Include website parliamentary history and the historical cause if reported.'),
+    outline: z
+      .enum(['sections', 'provisions'])
+      .default('sections')
+      .describe('Show section selectors by default, or also page the exact provision selectors.'),
+    section_selector: z
+      .string()
+      .trim()
+      .optional()
+      .describe(
+        'In provision mode, limit results to descendants of this revision’s section selector.',
+      ),
+    offset: z
+      .int()
+      .nonnegative()
+      .optional()
+      .describe('Zero-based provision row offset, default zero.'),
+    limit: z
+      .int()
+      .positive()
+      .optional()
+      .describe('Provision rows per page, default 25 and capped at 100.'),
   }),
   output: getDocumentResult,
   errors: [
+    {
+      reason: 'invalid_outline_request',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'Provision paging arguments require provision mode, and a scope selector must identify a section of the resolved outline.',
+      recovery:
+        'Use outline provisions with offset, limit, or a selector from outline.sections. Omit those arguments for the default outline.',
+    },
+    {
+      reason: 'selector_changed',
+      code: JsonRpcErrorCode.Conflict,
+      thrownBy: 'service',
+      when: 'The section selector does not match the text or revision resolved by this call.',
+      recovery:
+        'Refresh the section selector, then retry with the returned canonical ELI and version as_given.',
+    },
     {
       reason: 'invalid_identifier',
       code: JsonRpcErrorCode.ValidationError,
@@ -75,34 +113,80 @@ export const getDocumentTool = tool('dklaw_get_document', {
     },
   ],
   async handler(input, ctx) {
+    const { offset, limit, section_selector: sectionSelector } = input;
+    if (
+      input.outline === 'sections' &&
+      (offset !== undefined || limit !== undefined || sectionSelector)
+    ) {
+      throw ctx.fail(
+        'invalid_outline_request',
+        'Use provision mode for outline paging or section scope.',
+      );
+    }
+    const section = sectionSelector ? parseVersionedSelector(sectionSelector) : null;
+    if (sectionSelector && !section) {
+      throw ctx.fail(
+        'invalid_outline_request',
+        'Use a versioned section selector from this document’s outline.',
+      );
+    }
     const request = requestContext(ctx.signal);
     const resolved = await resolve(input.document, input.version, request);
     if (!resolved.found) return resolved;
     const graph = resolved.metadata;
     const includeHistory = Boolean(input.include?.includes('bill_history'));
-    const [source, website] = await Promise.all([
+    const [source, website, successor] = await Promise.all([
       loadDocumentText(graph, request, false),
       includeHistory ? readWebsiteDocument(graph, request) : null,
+      input.version === 'as_given' ? optionalSuccessor(graph, request) : undefined,
     ]);
     const identity = documentIdentity(resolved, source.parsed, website ?? undefined);
     identity.notices.push(...source.notices);
-    const outline =
+    if (successor === 'unverified') {
+      identity.notices.push(
+        'Retsinformation lists a consolidation link, but the server could not verify whether it supersedes this document. Call dklaw_get_relations on this document with relation consolidated_by to inspect the source link.',
+      );
+    }
+    const lexDania =
       source.tree && source.parsed?.kind === 'lex_dania'
-        ? getOutline(source.tree)
-        : source.parsed?.kind === 'legacy_text'
-          ? { kind: 'legacy_text' as const, guidance: legacyTextGuidance }
-          : {
-              kind: 'unavailable' as const,
-              guidance:
-                'Retry the outline later or use dklaw_get_provisions to check for readable website text.',
-            };
+        ? getOutline(
+            source.tree,
+            input.outline === 'provisions'
+              ? {
+                  mode: 'provisions',
+                  offset: offset ?? 0,
+                  limit: limit ?? 25,
+                  ...(section && { section }),
+                }
+              : { mode: 'sections' },
+          )
+        : undefined;
+    if (source.parsed?.kind === 'legacy_text' && section) {
+      throw ctx.fail('invalid_outline_request', 'Legacy text does not have section selectors.');
+    }
+    if (lexDania) identity.notices.push(...lexDania.notices);
+    const outline =
+      lexDania?.outline ??
+      (source.parsed?.kind === 'legacy_text'
+        ? { kind: 'legacy_text' as const, guidance: legacyTextGuidance }
+        : {
+            kind: 'unavailable' as const,
+            guidance:
+              'Retry the outline later or use dklaw_get_provisions to check for readable website text.',
+          });
     const amendments = await pendingAmendments(graph, source.parsed, request, identity.notices);
     const parliamentary = source.parsed?.metadata.parliamentary;
     return {
       ...identity,
       version: input.version,
-      metadata: additionalMetadata(graph, source.parsed, website ?? undefined),
+      metadata: additionalMetadata(
+        graph,
+        source.parsed,
+        website ?? undefined,
+        successor === 'unverified' ? undefined : successor,
+      ),
       outline,
+      ...lexDania?.page,
       pending_amendments: amendments,
       relation_counts: relationCounts(graph),
       links: graph.links,

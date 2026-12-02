@@ -10,7 +10,7 @@ import { versionRowSchema } from '../../../services/graph/website-timeline.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
 /** List the consolidations and amendments for a Danish law or executive order. */
-export const listVersions = tool('dklaw_list_versions', {
+export const listVersionsTool = tool('dklaw_list_versions', {
   title: 'List Danish law versions',
   description:
     'Trace a Danish law to its terminal consolidation and list the source timeline newest first, or list direct amendments to an executive order. Pending amendments are direct later links; read their commencement clauses before interpreting effective dates. Use next_offset to continue within the stated coverage.',

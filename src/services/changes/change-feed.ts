@@ -132,11 +132,7 @@ async function atom(request: RequestContext): Promise<Snapshot> {
     }
     if (changed) invalidateSource();
   }
-  snapshot = {
-    items,
-    fetched,
-    ...(items.at(-1) ? { earliest: items.at(-1)?.date, latest: items[0]?.date } : {}),
-  };
+  snapshot = { items, fetched, earliest: items.at(-1)?.date, latest: items[0]?.date };
   return snapshot;
 }
 
@@ -168,8 +164,10 @@ async function harvestDay(date: string, request: RequestContext): Promise<Item[]
       date,
     };
   });
-  if (date < copenhagenNow().date) daily.set(date, items);
-  for (const day of daily.keys()) if (day < shiftDay(copenhagenNow().date, -10)) daily.delete(day);
+  const today = copenhagenNow().date;
+  if (date < today) daily.set(date, items);
+  const oldest = shiftDay(today, -10);
+  for (const day of daily.keys()) if (day < oldest) daily.delete(day);
   return items;
 }
 

@@ -1,8 +1,9 @@
 /** @fileoverview Citation batch contract and ELI successor traversal. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
+import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
 import {
   expectFailure,
   origin,
@@ -13,6 +14,159 @@ import {
 } from './http-fixture.js';
 
 const ontology = 'http://data.europa.eu/eli/ontology#';
+
+function timelineRow(href: string, documentTypeId: number, supplied: Record<string, unknown> = {}) {
+  return {
+    href,
+    documentTypeId,
+    documentType: 'LOV',
+    shortName: 'Lov',
+    isHistoric: true,
+    isMainLaw: false,
+    isCurrentDocument: false,
+    isOutOfOrder: false,
+    errorsBeforeItem: [],
+    errorsAfterItem: [],
+    ...supplied,
+  };
+}
+
+function chainTimeline(anchor: string, principal: string, predecessor?: string) {
+  return Response.json([
+    timelineRow(principal, 10, { isMainLaw: true }),
+    ...(predecessor ? [timelineRow(predecessor, 30)] : []),
+    timelineRow(anchor, 30, { isCurrentDocument: true }),
+  ]);
+}
+
+it('ignores foreign consolidations that also list the original law in consolidates', async () => {
+  const original = '/eli/lta/2000/429';
+  const foreign = '/eli/lta/2006/158';
+  const foreignPrincipal = '/eli/lta/1927/40';
+  const accession = 'A20060015829';
+  publisher({
+    [`${original}.json`]: eli(original, 'LOVH', { consolidated_by: [foreign] }),
+    [`${foreign}.json`]: eli(
+      foreign,
+      'LBKH',
+      { consolidates: [foreignPrincipal, original] },
+      accession,
+    ),
+    [`/api/document${foreign}`]: websiteDocument(accession),
+    '/api/document/241483/timeline': Response.json([
+      timelineRow(foreignPrincipal, 10, { isMainLaw: true }),
+      timelineRow(original, 10),
+      timelineRow(foreign, 30, { isCurrentDocument: true }),
+    ]),
+  });
+  const result = lookupCitationTool.output.parse(
+    output(await runToolContract(lookupCitationTool, { citations: [original] })),
+  );
+  expect(result.results[0]).toMatchObject({
+    found: true,
+    document: { eli_path: original },
+    resolved_from: { consolidation_hops: [] },
+  });
+  expect(result.results[0]).not.toHaveProperty('current_consolidation');
+});
+
+it('preserves valid peers and per-item context after an independent source failure', async () => {
+  const healthy = '/eli/lta/2024/777';
+  const unreadable = '/eli/lta/2025/888';
+  const duplicate = `${unreadable} § 6`;
+  const calls = stubHttp((url) => {
+    if (url.pathname === `${healthy}.json`) return graph(healthy);
+    expect(url.pathname).toBe(`${unreadable}.json`);
+    return new Response(null, { status: 403 });
+  });
+  const result = output(
+    await runToolContract(lookupCitationTool, { citations: [unreadable, healthy, duplicate] }),
+  );
+  expect(result).toMatchObject({
+    results: [
+      { found: false, citation: unreadable, reason: 'source_unavailable', retryable: false },
+      { found: true, citation: healthy },
+      {
+        found: false,
+        citation: duplicate,
+        provision: '§ 6',
+        reason: 'source_unavailable',
+        retryable: false,
+      },
+    ],
+  });
+  expect(calls.filter((url) => url.pathname === `${unreadable}.json`)).toHaveLength(1);
+});
+
+it('retains retry guidance after a transient source failure exhausts its attempts', async () => {
+  vi.useFakeTimers();
+  const citation = '/eli/lta/2025/889';
+  const calls = stubHttp(() => new Response(null, { status: 503 }));
+  const result = runToolContract(lookupCitationTool, { citations: [citation] });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(output(await result)).toMatchObject({
+    results: [
+      {
+        citation,
+        found: false,
+        reason: 'source_unavailable',
+        retryable: true,
+        guidance: expect.stringContaining('Repeat dklaw_lookup_citation later'),
+      },
+    ],
+  });
+  expect(calls).toHaveLength(2);
+});
+
+it('preserves in-flight caller cancellation instead of returning a source error row', async () => {
+  const controller = new AbortController();
+  const cancelled = new DOMException('Cancelled lookup', 'AbortError');
+  const calls = stubHttp((_url, init) => {
+    controller.abort(cancelled);
+    init?.signal?.throwIfAborted();
+    return new Response(null, { status: 503 });
+  });
+  const input = { citations: ['/eli/lta/2025/890'] };
+  const context = createMockContext({
+    signal: controller.signal,
+    errors: lookupCitationTool.errors,
+  });
+  await expect(lookupCitationTool.handler(input, context)).rejects.toBe(cancelled);
+  expect(calls).toHaveLength(1);
+});
+
+it('distinguishes an unreadable timeline from a verified foreign consolidation', async () => {
+  const root = '/eli/lta/2010/800';
+  const candidate = '/eli/lta/2015/801';
+  const calls = publisher({
+    [`${root}.json`]: eli(root, 'LOVH', { consolidated_by: [candidate] }),
+    [`${candidate}.json`]: eli(candidate, 'LBKH', { consolidates: [root] }),
+    [`/api/document${candidate}`]: websiteDocument('A20150080129', { id: 932 }),
+    '/api/document/932/timeline': new Response(null, { status: 403 }),
+  });
+  expect(output(await runToolContract(lookupCitationTool, { citations: [root] }))).toMatchObject({
+    results: [{ citation: root, found: false, reason: 'source_unavailable' }],
+  });
+  expect(calls).toHaveLength(4);
+});
+
+it('resolves an act with mixed JSON-LD commencement references', async () => {
+  const act = '/eli/lta/2025/1765';
+  const order = '/eli/lta/2026/990';
+  const uri = origin + act;
+  publisher({
+    [`${act}.json`]: Response.json([
+      {
+        '@id': uri,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}commenced_by`]: [{ '@id': origin + order }, { '@value': origin + order }],
+      },
+    ]),
+  });
+  expect(output(await runToolContract(lookupCitationTool, { citations: [act] }))).toMatchObject({
+    results: [{ found: true, document: { eli_path: act } }],
+  });
+});
 
 function graph(path: string, successors: string[] = []) {
   const url = origin + path;
@@ -33,15 +187,41 @@ function graph(path: string, successors: string[] = []) {
   ]);
 }
 
+it('recognizes a predecessor consolidation by its timeline when its ELI omits the type', async () => {
+  const previous = '/eli/lta/2013/177';
+  const current = '/eli/lta/2014/178';
+  const principal = '/eli/lta/2010/176';
+  publisher({
+    [`${previous}.json`]: graph(previous, [current]),
+    [`${current}.json`]: eli(current, 'LBKH', { consolidates: [previous] }),
+    [`/api/document${previous}`]: websiteDocument('A20130017729', { id: 177 }),
+    [`/api/document${current}`]: websiteDocument('A20140017829', { id: 178 }),
+    '/api/document/177/timeline': chainTimeline(previous, principal),
+    '/api/document/178/timeline': chainTimeline(current, principal, previous),
+  });
+  const result = await runToolContract(lookupCitationTool, { citations: [previous] });
+  expect(output(result)).toMatchObject({
+    results: [{ found: true, current_consolidation: { eli_path: current } }],
+  });
+});
+
 it('preserves mixed citation order, a nested provision, ambiguity and multi-hop consolidation', async () => {
   const first = '/eli/lta/2018/502';
   const middle = '/eli/lta/2021/202';
   const terminal = '/eli/lta/2024/289';
   const missing = '/eli/lta/2018/999';
   const calls = stubHttp((url) => {
-    if (url.pathname === `${first}.json`) return graph(first, [middle, middle]);
-    if (url.pathname === `${middle}.json`) return graph(middle, [terminal]);
-    if (url.pathname === `${terminal}.json`) return graph(terminal);
+    if (url.pathname === `${first}.json`)
+      return eli(first, 'LOVH', { consolidated_by: [middle, middle], changes: [middle] });
+    if (url.pathname === `${middle}.json`)
+      return eli(middle, 'LBKH', { consolidated_by: [terminal] }, 'A20210020229');
+    if (url.pathname === `${terminal}.json`) return eli(terminal, 'LBKH', {}, 'A20240028929');
+    if (url.pathname === `/api/document${middle}`)
+      return websiteDocument('A20210020229', { id: 11 });
+    if (url.pathname === `/api/document${terminal}`)
+      return websiteDocument('A20240028929', { id: 12 });
+    if (url.pathname === '/api/document/11/timeline') return chainTimeline(middle, first);
+    if (url.pathname === '/api/document/12/timeline') return chainTimeline(terminal, first, middle);
     if (url.pathname === `${missing}.json`) return new Response(null, { status: 404 });
     expect(url.pathname).toBe('/api/documentsearch');
     expect(url.searchParams.get('pttl')).toBe('Fællesloven');
@@ -112,6 +292,10 @@ it('preserves mixed citation order, a nested provision, ambiguity and multi-hop 
       `${missing}.json`,
       `${middle}.json`,
       `${terminal}.json`,
+      `/api/document${middle}`,
+      `/api/document${terminal}`,
+      '/api/document/11/timeline',
+      '/api/document/12/timeline',
     ].sort(),
   );
 });
@@ -119,9 +303,16 @@ it('preserves mixed citation order, a nested provision, ambiguity and multi-hop 
 it('exposes competing consolidations as an item-local ambiguity', async () => {
   const root = '/eli/lta/2017/14';
   const branches = ['/eli/lta/2018/15', '/eli/lta/2019/16'];
-  stubHttp((url) =>
-    url.pathname === `${root}.json` ? graph(root, branches) : graph(url.pathname.slice(0, -5)),
-  );
+  publisher({
+    [`${root}.json`]: eli(root, 'LOVH', { consolidated_by: branches }),
+    ...Object.fromEntries(
+      branches.flatMap((branch, index) => [
+        [`${branch}.json`, eli(branch, 'LBKH')],
+        [`/api/document${branch}`, websiteDocument('A20170001429', { id: 20 + index })],
+        [`/api/document/${20 + index}/timeline`, chainTimeline(branch, root)],
+      ]),
+    ),
+  });
   const result = await runToolContract(lookupCitationTool, { citations: [root] });
   expect(result.structuredContent).toMatchObject({
     results: [
@@ -140,14 +331,40 @@ it('exposes competing consolidations as an item-local ambiguity', async () => {
 it('reports a successor cycle as a typed source failure', async () => {
   const root = '/eli/lta/2007/90';
   const second = '/eli/lta/2008/91';
-  stubHttp((url) =>
-    url.pathname === `${root}.json` ? graph(root, [second]) : graph(second, [root]),
-  );
-  expectFailure(
-    await runToolContract(lookupCitationTool, { citations: [root] }),
-    JsonRpcErrorCode.ServiceUnavailable,
-    'source_unavailable',
-    'Retry the same tool later',
+  const principal = '/eli/lta/2005/89';
+  publisher({
+    [`${root}.json`]: eli(root, 'LBKH', { consolidated_by: [second] }),
+    [`${second}.json`]: eli(second, 'LBKH', { consolidated_by: [root] }),
+    [`/api/document${root}`]: websiteDocument('A20070009029', { id: 31 }),
+    [`/api/document${second}`]: websiteDocument('A20080009129', { id: 32 }),
+    '/api/document/31/timeline': chainTimeline(root, principal, second),
+    '/api/document/32/timeline': chainTimeline(second, principal, root),
+  });
+  expect(output(await runToolContract(lookupCitationTool, { citations: [root] }))).toMatchObject({
+    results: [{ citation: root, found: false, reason: 'source_unavailable', retryable: false }],
+  });
+});
+
+it('continues a historical consolidation without a principal marker using reciprocal source evidence', async () => {
+  const initial = '/eli/lta/2006/159';
+  const successor = '/eli/lta/2014/1076';
+  publisher({
+    [`${initial}.json`]: eli(initial, 'LBKH', { consolidated_by: [successor] }),
+    [`${successor}.json`]: eli(successor, 'LBKH', { consolidates: [initial] }),
+    [`/api/document${initial}`]: websiteDocument('A20060015929', { id: 34 }),
+    [`/api/document${successor}`]: websiteDocument('A20140107629', { id: 35 }),
+    '/api/document/34/timeline': Response.json([
+      timelineRow(initial, 30, { isCurrentDocument: true }),
+    ]),
+    '/api/document/35/timeline': Response.json([
+      timelineRow(initial, 30),
+      timelineRow(successor, 30, { isCurrentDocument: true }),
+    ]),
+  });
+  expect(output(await runToolContract(lookupCitationTool, { citations: [initial] }))).toMatchObject(
+    {
+      results: [{ found: true, current_consolidation: { eli_path: successor } }],
+    },
   );
 });
 
@@ -168,12 +385,9 @@ it('returns rate limiting after retrying a metadata lookup', async () => {
 it('reports a successful null metadata body as malformed, not an authoritative 404', async () => {
   const calls = stubHttp(() => Response.json(null));
   const result = await runToolContract(lookupCitationTool, { citations: ['/eli/lta/2002/12'] });
-  expectFailure(
-    result,
-    JsonRpcErrorCode.ServiceUnavailable,
-    'source_unavailable',
-    'Retry the same tool later',
-  );
+  expect(output(result)).toMatchObject({
+    results: [{ found: false, reason: 'source_unavailable', retryable: false }],
+  });
   expect(calls).toHaveLength(1);
 });
 

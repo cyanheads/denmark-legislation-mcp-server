@@ -58,7 +58,6 @@ export interface EliMetadata {
   relations: Partial<Record<Relation, Eli[]>>;
   signatories?: string[];
   stopped_being_current_at?: string;
-  superseded_by?: Eli;
 }
 
 const graphSchema = z
@@ -73,6 +72,12 @@ type Node = z.infer<typeof graphSchema>[number];
 
 const valuesSchema = z.array(z.looseObject({ '@value': z.string() }));
 const idsSchema = z.array(z.looseObject({ '@id': z.string().min(1) }));
+const relationNodes = z.array(
+  z.union([
+    valuesSchema.element.transform((node) => node['@value']),
+    idsSchema.element.transform((node) => node['@id']),
+  ]),
+);
 
 function malformed() {
   return serviceUnavailable('Retsinformation returned an invalid ELI metadata graph.', {
@@ -116,10 +121,12 @@ function typedNode(nodes: ReadonlyMap<string, Node>, id: string, type: string): 
 }
 
 function relationTargets(resource: Node, relation: Relation): Eli[] | undefined {
-  const links = values(resource, relation);
-  if (links === undefined) return undefined;
+  const raw = resource[ontology + relation];
+  if (raw === undefined) return undefined;
+  const links = relationNodes.safeParse(raw);
+  if (!links.success) throw malformed();
   const unique = new Map<string, Eli>();
-  for (const target of links) {
+  for (const target of links.data) {
     const eli = parseEli(target);
     if (!eli) throw malformed();
     if (!unique.has(eli.eli_path)) unique.set(eli.eli_path, eli);
@@ -225,8 +232,6 @@ function normalizeMetadata(
     const targets = relationTargets(resource, relation);
     if (targets !== undefined) relations[relation] = targets;
   }
-  const successor =
-    relations.consolidated_by?.length === 1 ? relations.consolidated_by[0] : undefined;
   const signatories = values(resource, 'countersigned_by');
   const celex = values(resource, 'id_celex');
   return {
@@ -248,7 +253,6 @@ function normalizeMetadata(
     ...(number !== undefined && { number }),
     ...(inForce !== undefined && { in_force: inForce }),
     ...(endedAt !== undefined && { date_no_longer_in_force: endedAt }),
-    ...(successor !== undefined && { superseded_by: successor }),
     ...(signatories !== undefined && { signatories }),
     ...(celex !== undefined && { celex }),
   };

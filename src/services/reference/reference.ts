@@ -94,7 +94,7 @@ const provisions: z.infer<typeof grammarSchema>[] = [
   {
     form: 'selector',
     grammar:
-      'Copy a versioned selector from dklaw_get_document or dklaw_get_provisions. Use the result’s canonical ELI as document and version as_given, and send next_offset as offset to continue paging. For the first page of the whole text, use selector body.',
+      'Copy a versioned selector from dklaw_get_document or dklaw_get_provisions. In dklaw_get_document, use outline provisions to page exact provision selectors and section_selector to narrow the list. To read text with dklaw_get_provisions, use the result’s canonical ELI as document and version as_given. Send next_offset as offset to continue a text page. For the first page of the whole text, use selector body.',
     examples: ['body'],
   },
 ];

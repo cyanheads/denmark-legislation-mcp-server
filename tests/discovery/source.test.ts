@@ -2,7 +2,7 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
-import { dklawSearchDocuments } from '@/mcp-server/tools/definitions/dklaw-search-documents.tool.js';
+import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
 import { readJson, requestContext } from '@/services/retsinformation-http/source.js';
 import { stubDnsFailure, stubLookup } from '../dns-fixture.js';
 import { expectFailure, origin, rendered, searchResponse, stubHttp } from './http-fixture.js';
@@ -10,7 +10,7 @@ import { expectFailure, origin, rendered, searchResponse, stubHttp } from './htt
 it('rejects a non-public publisher address before making the HTTP request', async () => {
   stubLookup(async () => [{ address: '10.0.0.1', family: 4 }]);
   const calls = stubHttp(() => searchResponse([], 0, 25));
-  const result = await runToolContract(dklawSearchDocuments, { query: 'adresse' });
+  const result = await runToolContract(searchDocumentsTool, { query: 'adresse' });
   expectFailure(result, JsonRpcErrorCode.ServiceUnavailable, 'source_unavailable', 'Retry later');
   expect(rendered(result).join('\n')).not.toContain('10.0.0.1');
   expect(calls).toEqual([]);
@@ -20,7 +20,7 @@ it('surfaces a resolver failure as a retryable source error before fetching', as
   vi.useFakeTimers();
   stubDnsFailure();
   const calls = stubHttp(() => searchResponse([], 0, 25));
-  const pending = runToolContract(dklawSearchDocuments, { query: 'opløsning' });
+  const pending = runToolContract(searchDocumentsTool, { query: 'opløsning' });
   await vi.advanceTimersByTimeAsync(400);
   const result = await pending;
   expectFailure(result, JsonRpcErrorCode.ServiceUnavailable, 'source_unavailable', 'Retry later');
@@ -42,7 +42,7 @@ it('preserves caller cancellation while waiting for DNS', async () => {
     return searchResponse([], 0, 25);
   });
   const pending = runToolContract(
-    dklawSearchDocuments,
+    searchDocumentsTool,
     { query: 'afbryd' },
     { context: { signal: controller.signal } },
   );
@@ -69,11 +69,11 @@ it('starts only two website reads at a time and cancels a queued reader', async 
     if (gates.size === 2) started.resolve();
     return gate.promise;
   });
-  const first = runToolContract(dklawSearchDocuments, { query: 'en' });
-  const second = runToolContract(dklawSearchDocuments, { query: 'to' });
+  const first = runToolContract(searchDocumentsTool, { query: 'en' });
+  const second = runToolContract(searchDocumentsTool, { query: 'to' });
   const controller = new AbortController();
   const queued = runToolContract(
-    dklawSearchDocuments,
+    searchDocumentsTool,
     { query: 'tre' },
     { context: { signal: controller.signal } },
   );
@@ -103,10 +103,10 @@ it('keeps the shared fetch alive when one of two readers cancels', async () => {
   });
   const controller = new AbortController();
   const query = { query: 'fælles' };
-  const first = runToolContract(dklawSearchDocuments, query, {
+  const first = runToolContract(searchDocumentsTool, query, {
     context: { signal: controller.signal },
   });
-  const second = runToolContract(dklawSearchDocuments, query);
+  const second = runToolContract(searchDocumentsTool, query);
   const upstream = await fetched.promise;
   controller.abort();
   expect((await first).structuredContent).toMatchObject({
@@ -134,7 +134,7 @@ it('rejects malformed JSON and leaves a redirect unfollowed', async () => {
   });
   for (const query of ['redirect', 'json']) {
     expectFailure(
-      await runToolContract(dklawSearchDocuments, { query }),
+      await runToolContract(searchDocumentsTool, { query }),
       JsonRpcErrorCode.ServiceUnavailable,
       'source_unavailable',
       'Retry later',

@@ -20,6 +20,11 @@ const months = [
   'november',
   'december',
 ];
+const danishDatePatterns = {
+  search: /^(\d{2})\/(\d{2})\/(\d{4})$/,
+  references: /^(\d{2})-(\d{2})-(\d{4})$/,
+  eli: /^(\d{2})-(\d{2})-(\d{4}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)$/,
+};
 
 /** Constructs a zero-padded ISO calendar date, requiring a real date. */
 export function calendarDate(year: string, month: string, day: string): string | null {
@@ -30,13 +35,9 @@ export function calendarDate(year: string, month: string, day: string): string |
 /** Parses an exact DD/MM/YYYY, DD-MM-YYYY or source-local DD-MM-YYYY HH:mm:ss date. */
 export function parseDanishDate(
   value: string,
-  form: 'search' | 'references' | 'eli',
+  form: keyof typeof danishDatePatterns,
 ): string | null {
-  const match = {
-    search: /^(\d{2})\/(\d{2})\/(\d{4})$/,
-    references: /^(\d{2})-(\d{2})-(\d{4})$/,
-    eli: /^(\d{2})-(\d{2})-(\d{4}) ((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)$/,
-  }[form].exec(value);
+  const match = danishDatePatterns[form].exec(value);
   if (!match?.[1] || !match[2] || !match[3]) return null;
   const date = calendarDate(match[3], match[2], match[1]);
   return date && match[4] ? `${date}T${match[4]}` : date;

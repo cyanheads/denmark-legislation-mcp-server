@@ -1,6 +1,6 @@
 /**
  * @fileoverview Offline reference vocabulary for Danish legislation tools.
- * @module mcp-server/tools/definitions/dklaw-list-reference.tool
+ * @module mcp-server/tools/definitions/list-reference.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
@@ -9,11 +9,11 @@ import {
   reference,
   referenceEntrySchema,
   referenceTopicSchema,
-} from '@/services/reference/reference.js';
+} from '../../../services/reference/reference.js';
 
 /** List accepted filters, identifier formats, or source coverage. */
-export const dklawListReference = tool('dklaw_list_reference', {
-  title: 'List Danish Legislation Reference',
+export const listReferenceTool = tool('dklaw_list_reference', {
+  title: 'List Danish legislation reference',
   description:
     'Look up accepted document types, ministries, publication media, citation and provision formats, source status and change reasons, or Retsinformation corpus coverage. Use document_types to choose filters for dklaw_search_documents and dklaw_track_changes, or ministries to choose a search ministry.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },

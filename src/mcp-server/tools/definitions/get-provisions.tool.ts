@@ -82,7 +82,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       thrownBy: 'service',
       when: 'Address mode was combined with selector or page arguments, or an address or selector was malformed.',
       recovery:
-        'Use dklaw_list_reference with topic provisions or copy a selector from dklaw_get_document.',
+        'Use dklaw_list_reference with topic provisions or copy a selector from dklaw_get_document. Use outline provisions there to page exact provision selectors.',
     },
     {
       reason: 'selector_changed',
@@ -90,7 +90,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       thrownBy: 'service',
       when: 'Document text or revision changed since the selector was issued.',
       recovery:
-        'Refresh the selectors with dklaw_get_document or restart a body read at offset 0. Use the returned canonical ELI and version as_given for a versioned selector.',
+        'Refresh the selectors with dklaw_get_document (outline provisions for provision selectors), or restart a body read at offset 0. Use the returned canonical ELI and version as_given for a versioned selector.',
     },
     {
       reason: 'source_unavailable',

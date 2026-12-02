@@ -38,22 +38,20 @@ const accept = {
   xml: 'application/xml, text/xml',
   atom: 'application/atom+xml, application/xml, text/xml',
 } satisfies Record<Kind, string>;
+const routes = {
+  json: (pathname) =>
+    (pathname.startsWith('/eli/') && pathname.endsWith('.json')) ||
+    pathname === '/api/documentsearch' ||
+    /^\/api\/document\/\d+\/(?:timeline|references\/[01])$/.test(pathname),
+  document: (pathname) => pathname.startsWith('/api/document/eli/'),
+  harvest: (pathname) => pathname === '/v1/Documents',
+  xml: (pathname) => pathname.startsWith('/eli/') && pathname.endsWith('/xml'),
+  atom: (pathname) => pathname === '/eli/eli-update-feed.atom',
+} satisfies Record<Kind, (pathname: string) => boolean>;
 
 function sourceUrl(path: string, kind: Kind): URL {
   const origin = kind === 'harvest' ? harvestOrigin : websiteOrigin;
   const url = new URL(path, origin);
-  const validRoute =
-    kind === 'harvest'
-      ? url.pathname === '/v1/Documents'
-      : kind === 'document'
-        ? url.pathname.startsWith('/api/document/eli/')
-        : kind === 'atom'
-          ? url.pathname === '/eli/eli-update-feed.atom'
-          : kind === 'xml'
-            ? url.pathname.startsWith('/eli/') && url.pathname.endsWith('/xml')
-            : (url.pathname.startsWith('/eli/') && url.pathname.endsWith('.json')) ||
-              url.pathname === '/api/documentsearch' ||
-              /^\/api\/document\/\d+\/(?:timeline|references\/[01])$/.test(url.pathname);
   if (
     !path.startsWith('/') ||
     path.startsWith('//') ||
@@ -61,7 +59,7 @@ function sourceUrl(path: string, kind: Kind): URL {
     url.username ||
     url.password ||
     url.hash ||
-    !validRoute
+    !routes[kind](url.pathname)
   )
     throw new TypeError('Invalid Retsinformation source route.');
   return url;
@@ -138,7 +136,11 @@ function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<str
           } catch (error) {
             gateSignal.throwIfAborted();
             if (error instanceof McpError) throw error;
-            throw unavailable('Retsinformation could not complete the source read.', true);
+            throw serviceUnavailable(
+              'Retsinformation could not complete the source read.',
+              { reason: 'source_unavailable', retryable: true },
+              { cause: error },
+            );
           }
         },
         { signal: attemptSignal },
@@ -196,13 +198,11 @@ async function read(path: string, kind: Kind, request: RequestContext): Promise<
   }
   const flight = existing;
   flight.readers++;
-  let onAbort: () => void = () => {};
-  const cancelled = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
+  const cancelled = Promise.withResolvers<never>();
+  const onAbort = () => cancelled.reject(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
-    return await Promise.race([flight.promise, cancelled]);
+    return await Promise.race([flight.promise, cancelled.promise]);
   } finally {
     signal.removeEventListener('abort', onAbort);
     if (--flight.readers === 0 && flights.get(key) === flight) {
@@ -217,6 +217,7 @@ function parseJson(text: string): unknown {
   try {
     parsed = JSON.parse(text);
   } catch {
+    // The parser's message quotes publisher bytes, so it stays out of the error's logged cause.
     throw unavailable('Retsinformation returned malformed JSON.', false);
   }
   if (parsed === null) throw unavailable('Retsinformation returned a null JSON document.', false);

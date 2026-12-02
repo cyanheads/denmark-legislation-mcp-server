@@ -10,10 +10,10 @@ import { relationRowSchema } from '../../../services/graph/website-references.js
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
 /** Read categorized links and source provenance for a specific Danish document. */
-export const getRelations = tool('dklaw_get_relations', {
+export const getRelationsTool = tool('dklaw_get_relations', {
   title: 'Get Danish document relationships',
   description:
-    'Read amendment, consolidation, implementation, decision, Ombudsman and commencement links for the document as supplied. Groups follow the order of the relation choices. Use status all to include historical subordinate rules and unclassified basis links, and next_offset to continue.',
+    'Read amendment, consolidation, legal basis, decision, Ombudsman, commencement, shared EU implementation and publication exemption links for the document as supplied. Groups follow the order of the relation choices. Use status all to include historical subordinate rules and unclassified basis links, and next_offset to continue.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...graphPageInput,

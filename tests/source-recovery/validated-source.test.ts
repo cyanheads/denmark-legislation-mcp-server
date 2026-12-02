@@ -4,8 +4,8 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
 import { getProvisionsTool } from '@/mcp-server/tools/definitions/get-provisions.tool.js';
-import { getRelations } from '@/mcp-server/tools/definitions/get-relations.tool.js';
-import { listVersions } from '@/mcp-server/tools/definitions/list-versions.tool.js';
+import { getRelationsTool } from '@/mcp-server/tools/definitions/get-relations.tool.js';
+import { listVersionsTool } from '@/mcp-server/tools/definitions/list-versions.tool.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { expectFailure, rendered, stubHttp } from '../discovery/http-fixture.js';
 import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
@@ -92,16 +92,16 @@ it('refetches website references after an invalid linked ELI', async () => {
         documentLinkGroups: [],
       }),
   });
-  expect(output(await runToolContract(getRelations, { document }))).toMatchObject({
+  expect(output(await runToolContract(getRelationsTool, { document }))).toMatchObject({
     relations: [],
     coverage: { source: 'eli_json_ld', completeness: 'partial' },
   });
-  expect(output(await runToolContract(getRelations, { document }))).toMatchObject({
+  expect(output(await runToolContract(getRelationsTool, { document }))).toMatchObject({
     relations: [{ eli_path: linked, relation: 'changed_by' }],
     coverage: { source: 'website_references', completeness: 'exact' },
   });
   expect(
-    output(await runToolContract(getRelations, { document, offset: 2, limit: 101 })),
+    output(await runToolContract(getRelationsTool, { document, offset: 2, limit: 101 })),
   ).toMatchObject({
     relations: [],
     total: 1,
@@ -145,11 +145,11 @@ it('refetches the timeline after the current row selects the wrong canonical anc
         },
       ]),
   });
-  expect(output(await runToolContract(listVersions, { document }))).toMatchObject({
+  expect(output(await runToolContract(listVersionsTool, { document }))).toMatchObject({
     coverage: { source: 'eli_json_ld', completeness: 'partial' },
   });
   expect(
-    output(await runToolContract(listVersions, { document, offset: 1, limit: 1 })),
+    output(await runToolContract(listVersionsTool, { document, offset: 1, limit: 1 })),
   ).toMatchObject({
     versions: [{ eli_path: main, is_main_law: true }],
     coverage: { source: 'website_timeline', completeness: 'exact' },

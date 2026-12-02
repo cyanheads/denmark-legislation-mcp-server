@@ -4,8 +4,8 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { getDocumentTool } from '../../src/mcp-server/tools/definitions/get-document.tool.js';
 import { getProvisionsTool } from '../../src/mcp-server/tools/definitions/get-provisions.tool.js';
-import { getRelations } from '../../src/mcp-server/tools/definitions/get-relations.tool.js';
-import { listVersions } from '../../src/mcp-server/tools/definitions/list-versions.tool.js';
+import { getRelationsTool } from '../../src/mcp-server/tools/definitions/get-relations.tool.js';
+import { listVersionsTool } from '../../src/mcp-server/tools/definitions/list-versions.tool.js';
 import { invalidateSource } from '../../src/services/retsinformation-http/source.js';
 import { expectFailure, rendered } from '../discovery/http-fixture.js';
 import { eli, output, publisher, websiteDocument } from './publisher-fixture.js';
@@ -31,7 +31,7 @@ function reference(eliPath: string, paragraph?: number, isHistorical = true) {
   };
 }
 
-type Group = { header: string; references: ReturnType<typeof reference>[] };
+type Group = { header: string; references: (ReturnType<typeof reference> & { title?: string })[] };
 function references(
   referenceGroups: Group[] = [],
   documentLinkGroups: (Group & { type: number })[] = [],
@@ -61,7 +61,7 @@ function timelineRow(href: string, documentTypeId: number, supplied: Record<stri
 }
 
 it('pages the source timeline newest first while retaining sparse historical notes and flags', async () => {
-  const oldest = '/eli/lta/1986/567';
+  const oldest = mainLaw;
   const rows = Array.from({ length: 99 }, (_, i) => timelineRow(`/eli/lta/2000/${i + 1}`, 20));
   publisher({
     [`${mainLaw}.json`]: eli(mainLaw, 'LOVH', { consolidated_by: [anchor] }),
@@ -80,8 +80,8 @@ it('pages the source timeline newest first while retaining sparse historical not
       timelineRow(pending, 20, { isOutOfOrder: true }),
     ]),
   });
-  const first = listVersions.output.parse(
-    output(await runToolContract(listVersions, { document: mainLaw, limit: 105 })),
+  const first = listVersionsTool.output.parse(
+    output(await runToolContract(listVersionsTool, { document: mainLaw, limit: 105 })),
   );
   expect(first).toMatchObject({
     document: { eli_path: anchor, current_text: true },
@@ -102,7 +102,7 @@ it('pages the source timeline newest first while retaining sparse historical not
     { eli_path: '/eli/lta/2000/99' },
   ]);
   expect(
-    output(await runToolContract(listVersions, { document: mainLaw, offset: 100 })),
+    output(await runToolContract(listVersionsTool, { document: mainLaw, offset: 100 })),
   ).toMatchObject({
     total: 102,
     next_offset: null,
@@ -112,7 +112,7 @@ it('pages the source timeline newest first while retaining sparse historical not
     ],
   });
   expect(
-    output(await runToolContract(listVersions, { document: mainLaw, offset: 200 })),
+    output(await runToolContract(listVersionsTool, { document: mainLaw, offset: 200 })),
   ).toMatchObject({
     total: 102,
     next_offset: null,
@@ -150,13 +150,13 @@ it('resumes a bounded nested fallback walk and keeps canonical page order and di
     [`${oldLaw}.json`]: eli(oldLaw, 'LOVH'),
   });
   expectFailure(
-    await runToolContract(listVersions, { document: doc, limit: 3 }),
+    await runToolContract(listVersionsTool, { document: doc, limit: 3 }),
     JsonRpcErrorCode.ServiceUnavailable,
     'source_unavailable',
     'resume predecessor discovery',
   );
   expect(calls.some(({ pathname }) => pathname === `${previous[12]}.json`)).toBe(false);
-  const first = output(await runToolContract(listVersions, { document: doc, limit: 3 }));
+  const first = output(await runToolContract(listVersionsTool, { document: doc, limit: 3 }));
   expect(first).toMatchObject({
     total: 17,
     next_offset: 3,
@@ -171,7 +171,9 @@ it('resumes a bounded nested fallback walk and keeps canonical page order and di
       { eli_path: '/eli/lta/2020/13' },
     ],
   });
-  expect(output(await runToolContract(listVersions, { document: doc, offset: 15 }))).toMatchObject({
+  expect(
+    output(await runToolContract(listVersionsTool, { document: doc, offset: 15 })),
+  ).toMatchObject({
     total: 17,
     next_offset: null,
     versions: [
@@ -218,7 +220,7 @@ it('merges typed relationship groups and supplemental ELI links before counting 
     [`${begins}.json`]: eli(begins, 'BEKH'),
   });
   expect(
-    output(await runToolContract(getRelations, { document: doc, relation: '', limit: 2 })),
+    output(await runToolContract(getRelationsTool, { document: doc, relation: '', limit: 2 })),
   ).toMatchObject({
     applied_filters: { status: 'current' },
     total: 4,
@@ -230,7 +232,7 @@ it('merges typed relationship groups and supplemental ELI links before counting 
     ],
   });
   expect(
-    output(await runToolContract(getRelations, { document: doc, status: 'all', offset: 2 })),
+    output(await runToolContract(getRelationsTool, { document: doc, status: 'all', offset: 2 })),
   ).toMatchObject({
     total: 6,
     offset: 2,
@@ -245,6 +247,148 @@ it('merges typed relationship groups and supplemental ELI links before counting 
   });
 });
 
+it('merges website legal bases and pages distinct EU memberships without self peers', async () => {
+  const doc = '/eli/lta/2026/1092';
+  const basis = '/eli/lta/2024/1036';
+  const eliOnly = '/eli/lta/2024/1037';
+  const peer = '/eli/lta/2025/1138';
+  const guidance = '/eli/retsinfo/2025/9566';
+  const exemption = '/eli/lta/2026/169';
+  const directive = (celex: string) => `Forskrifter, som implementerer EU direktiv ${celex}`;
+  publisher({
+    [`${doc}.json`]: eli(
+      doc,
+      'BEKH',
+      {
+        based_on: [basis, eliOnly],
+        shares_eu_implementation: [pending],
+        publication_exemption_reference: [pending],
+      },
+      accession,
+    ),
+    [`/api/document${doc}`]: websiteDocument(accession),
+    [`${referencesUrl}/1`]: references(
+      [
+        {
+          header: 'Lovgivning forskriften vedrører',
+          references: [{ ...reference(basis), title: 'Website basis title' }],
+        },
+        {
+          header: 'Undtaget for offentliggørelse i LT',
+          references: [reference(exemption)],
+        },
+      ],
+      [
+        {
+          type: 1,
+          header: directive('32023L1791'),
+          references: [reference(`${doc}/dan`), reference(peer), reference(peer)],
+        },
+        {
+          type: 1,
+          header: directive('32024L1234'),
+          references: [reference(peer)],
+        },
+        {
+          type: 13,
+          header: 'Alle cirkulærer, vejledninger m.v. til denne bekendtgørelse',
+          references: [reference(guidance, undefined, false), reference(predecessor)],
+        },
+      ],
+    ),
+    [`${basis}.json`]: eli(basis, 'LOVH'),
+    [`${eliOnly}.json`]: eli(eliOnly, 'LOVH'),
+  });
+  const first = await runToolContract(getRelationsTool, { document: doc, limit: 4 });
+  expect(output(first)).toMatchObject({
+    total: 6,
+    next_offset: 4,
+    coverage: { completeness: 'exact', source: 'website_references_and_eli' },
+    relations: [
+      { eli_path: guidance, relation: 'subordinate', source: { group_type: 13 } },
+      {
+        eli_path: basis,
+        title: 'Website basis title',
+        relation: 'based_on',
+        source: { kind: 'website_references', group_header: 'Lovgivning forskriften vedrører' },
+      },
+      { eli_path: eliOnly, relation: 'based_on', source: { predicate: 'based_on' } },
+      {
+        eli_path: peer,
+        relation: 'shares_eu_implementation',
+        celex: '32023L1791',
+        source: {
+          kind: 'website_references',
+          group_type: 1,
+          group_header: directive('32023L1791'),
+        },
+      },
+    ],
+  });
+  const second = await runToolContract(getRelationsTool, { document: doc, offset: 4 });
+  expect(output(second)).toMatchObject({
+    total: 6,
+    next_offset: null,
+    relations: [
+      { eli_path: peer, relation: 'shares_eu_implementation', celex: '32024L1234' },
+      {
+        eli_path: exemption,
+        relation: 'publication_exemption_reference',
+        source: { group_header: 'Undtaget for offentliggørelse i LT' },
+      },
+    ],
+  });
+  expect(
+    output(
+      await runToolContract(getRelationsTool, {
+        document: doc,
+        relation: 'subordinate',
+        status: 'all',
+      }),
+    ),
+  ).toMatchObject({ total: 2, relations: [{ eli_path: guidance }, { eli_path: predecessor }] });
+});
+
+it('keeps partial coverage for malformed EU headings, unknown groups and missing status', async () => {
+  const doc = '/eli/lta/2026/1093';
+  publisher({
+    [`${doc}.json`]: eli(doc, 'BEKH', { subordinate: [predecessor] }, accession),
+    [`/api/document${doc}`]: websiteDocument(accession),
+    [`${referencesUrl}/1`]: references(
+      [
+        { header: 'Ukendt gruppe', references: [reference(mainLaw)] },
+        { header: 'Tom gruppe', references: [] },
+      ],
+      [
+        {
+          type: 1,
+          header: 'Forskrifter, som implementerer EU direktiv ukendt',
+          references: [reference(mainLaw)],
+        },
+      ],
+    ),
+  });
+  const result = await runToolContract(getRelationsTool, { document: doc });
+  expect(output(result)).toMatchObject({
+    total: 0,
+    relations: [],
+    coverage: {
+      completeness: 'partial',
+      notes: [
+        'Unrecognized Retsinformation reference group: Ukendt gruppe',
+        'Unrecognized Retsinformation reference group: Forskrifter, som implementerer EU direktiv ukendt',
+        'Some links lack a current-text indicator. Use status all to include them.',
+      ],
+    },
+  });
+  expectFailure(
+    await runToolContract(getRelationsTool, { document: doc, relation: 'ukendt' }),
+    JsonRpcErrorCode.InvalidParams,
+    'invalid_arguments',
+    'relation',
+  );
+});
+
 it('keeps unknown fallback membership discoverable and sorts ELI rows before page enrichment', async () => {
   const doc = '/eli/lta/2024/710';
   const first = '/eli/lta/2024/10';
@@ -257,7 +401,7 @@ it('keeps unknown fallback membership discoverable and sorts ELI rows before pag
     [`${second}.json`]: eli(second, 'BEKH'),
   });
   expect(
-    output(await runToolContract(getRelations, { document: doc, relation: 'subordinate' })),
+    output(await runToolContract(getRelationsTool, { document: doc, relation: 'subordinate' })),
   ).toMatchObject({
     total: 0,
     relations: [],
@@ -268,7 +412,7 @@ it('keeps unknown fallback membership discoverable and sorts ELI rows before pag
   });
   expect(
     output(
-      await runToolContract(getRelations, {
+      await runToolContract(getRelationsTool, {
         document: doc,
         relation: 'basis_for',
         status: 'all',
@@ -284,7 +428,7 @@ it('keeps unknown fallback membership discoverable and sorts ELI rows before pag
   expect(calls.some(({ pathname }) => pathname === `${second}.json`)).toBe(false);
   expect(
     output(
-      await runToolContract(getRelations, {
+      await runToolContract(getRelationsTool, {
         document: doc,
         relation: 'basis_for',
         status: 'all',
@@ -308,9 +452,9 @@ it('clamps an exact relation page without changing source order or its total', a
       { header: 'Senere ændringer til forskriften', references: links },
     ]),
   });
-  const page = getRelations.output.parse(
+  const page = getRelationsTool.output.parse(
     output(
-      await runToolContract(getRelations, {
+      await runToolContract(getRelationsTool, {
         document,
         relation: 'changed_by',
         limit: 105,
@@ -328,14 +472,18 @@ it('clamps an exact relation page without changing source order or its total', a
     links.slice(0, 100).map(({ eliPath }) => eliPath),
   );
   expect(
-    output(await runToolContract(getRelations, { document, relation: 'changed_by', offset: 100 })),
+    output(
+      await runToolContract(getRelationsTool, { document, relation: 'changed_by', offset: 100 }),
+    ),
   ).toMatchObject({
     total: 101,
     next_offset: null,
     relations: [{ eli_path: '/eli/lta/2025/1' }],
   });
   expect(
-    output(await runToolContract(getRelations, { document, relation: 'changed_by', offset: 101 })),
+    output(
+      await runToolContract(getRelationsTool, { document, relation: 'changed_by', offset: 101 }),
+    ),
   ).toMatchObject({
     total: 101,
     next_offset: null,
@@ -350,13 +498,13 @@ it('returns actionable version misses for an amendment and an authoritative 404'
     [`${amendment}.json`]: eli(amendment, 'LOVC', { changes: [mainLaw] }),
     [`${missing}.json`]: new Response(null, { status: 404 }),
   });
-  expect(output(await runToolContract(listVersions, { document: amendment }))).toMatchObject({
+  expect(output(await runToolContract(listVersionsTool, { document: amendment }))).toMatchObject({
     found: false,
     reason: 'unsupported_document_type',
     candidates: [{ eli_path: mainLaw }],
     guidance: expect.stringContaining('one of the linked documents'),
   });
-  expect(output(await runToolContract(listVersions, { document: missing }))).toMatchObject({
+  expect(output(await runToolContract(listVersionsTool, { document: missing }))).toMatchObject({
     found: false,
     reason: 'not_found',
     guidance: expect.stringContaining('dklaw_lookup_citation'),
@@ -374,8 +522,8 @@ it('renders declared errors for all four tools, with one bounded retry on HTTP 4
   for (const call of [
     (document: string) => runToolContract(getDocumentTool, { document }),
     (document: string) => runToolContract(getProvisionsTool, { document }),
-    (document: string) => runToolContract(listVersions, { document }),
-    (document: string) => runToolContract(getRelations, { document }),
+    (document: string) => runToolContract(listVersionsTool, { document }),
+    (document: string) => runToolContract(getRelationsTool, { document }),
   ]) {
     const invalid = await call('/eli/lta/2025/not-a-number');
     expect(invalid.isError).toBe(true);

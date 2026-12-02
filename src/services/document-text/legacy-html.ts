@@ -60,12 +60,13 @@ function convert(
   if (skippedTags.has(tagName) || (attributes.get('class') === 'bjelke' && tagName === 'div'))
     return undefined;
   if (tagName === 'br') return '\n';
+  const pre = preformatted || tagName === 'pre';
   const content = child.childNodes.flatMap((node) => {
-    const converted = convert(node, preformatted || tagName === 'pre');
+    const converted = convert(node, pre);
     return converted === undefined ? [] : [converted];
   });
   const children = content.filter((node, index) => {
-    if (node !== ' ' || preformatted || tagName === 'pre') return true;
+    if (node !== ' ' || pre) return true;
     const left = content[index - 1];
     const right = content[index + 1];
     return (

@@ -42,14 +42,6 @@ export const lookupCitationTool = tool('dklaw_lookup_citation', {
   }),
   errors: [
     {
-      reason: 'source_unavailable',
-      code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'Retsinformation could not verify the document or a linked consolidation.',
-      recovery:
-        'Retry the same tool later or use dklaw_list_reference to check the source coverage.',
-      thrownBy: 'service',
-    },
-    {
       reason: 'source_rate_limited',
       code: JsonRpcErrorCode.RateLimited,
       when: 'Retsinformation returned HTTP 429 after a retry.',
