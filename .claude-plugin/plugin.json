@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "denmark-legislation-mcp-server",
+  "version": "0.1.0",
+  "description": "Search Danish legislation, read provisions, and trace amendments in Retsinformation via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/denmark-legislation-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/denmark-legislation-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol"],
+  "mcpServers": {
+    "denmark-legislation-mcp-server": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/denmark-legislation-mcp-server"],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio"
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "denmark-legislation-mcp-server": {
+    "command": "npx",
+    "args": ["-y", "@cyanheads/denmark-legislation-mcp-server"],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}
