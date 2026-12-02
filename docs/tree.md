@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 01:11:20
+Generated on: 2026-12-02 05:00:12
 
 ```text
 denmark-legislation-mcp-server/
@@ -24,6 +24,7 @@ denmark-legislation-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -212,6 +213,7 @@ denmark-legislation-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile

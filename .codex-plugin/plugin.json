@@ -1,6 +1,6 @@
 {
   "name": "denmark-legislation-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Search Danish legislation, read provisions, and trace amendments in Retsinformation via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
