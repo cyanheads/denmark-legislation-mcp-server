@@ -1,0 +1,296 @@
+/**
+ * @fileoverview Outline and select ordered legal text by revision or Danish address.
+ * @module services/document-text/document-text-service
+ */
+
+import { conflict, validationError } from '@cyanheads/mcp-ts-core/errors';
+import {
+  annexKinds,
+  type ContentTree,
+  commencementKinds,
+  headingKinds,
+  type LocatedNode,
+} from './content-tree.js';
+import { normalizeProvisionAddress, parseProvisionAddress } from './provision-address.js';
+
+const pageSize = 12_000;
+const selectorPattern = /^v1:([a-f0-9]{64}):(body(?:\.(?:0|[1-9]\d*))*)$/;
+const missingAddressGuidance = 'Use dklaw_get_document to list exact addresses and selectors.';
+const continueGuidance =
+  'Continue with the returned selector and next_offset, the canonical ELI as document, and version as_given.';
+
+/** Legacy HTML can be read as one body stream. */
+export const legacyTextGuidance =
+  'Legacy HTML has no exact provision addressing. Read it with selector: "body".';
+
+function selector(tree: ContentTree, path: string): string {
+  return `v1:${tree.digest}:${path}`;
+}
+
+function childrenOf(tree: ContentTree, part: LocatedNode): LocatedNode[] {
+  return part.node.children
+    .flatMap((child) => (typeof child === 'string' ? [] : [child]))
+    .flatMap((_child, index) => {
+      const located = tree.nodes.get(`${part.path}.${index}`);
+      return located ? [located] : [];
+    });
+}
+
+function partSummary(tree: ContentTree, { node, path, start, end }: LocatedNode) {
+  return {
+    label: node.label ?? node.title ?? node.kind,
+    ...(node.title && { title: node.title }),
+    selector: selector(tree, path),
+    characters: end - start,
+  };
+}
+
+/** Return source-ordered headings, main provisions, annexes and commencement blocks. */
+export function getOutline(tree: ContentTree) {
+  if (tree.kind === 'legacy_text')
+    return { kind: 'legacy_text' as const, guidance: legacyTextGuidance };
+  const nodes = [...tree.nodes.values()];
+  const provisions = nodes.filter((part) => part.addressable && part.node.kind === 'Paragraf');
+  const sections = nodes.filter((part) => headingKinds.has(part.node.kind) && part.addressable);
+  if (provisions.length === 0) {
+    const groups = new Set([
+      'TekstGruppe',
+      'AendringCentreretParagraf',
+      'Bemaerkninger',
+      'Indledning',
+      'Rykningsklausul',
+    ]);
+    sections.push(...nodes.filter((part) => groups.has(part.node.kind)));
+    sections.sort((left, right) => left.start - right.start);
+    if (sections.length === 0) {
+      sections.push(
+        ...nodes.filter((part) => part.node.kind === 'DokumentIndhold' && part.end > part.start),
+      );
+    }
+  }
+  return {
+    kind: 'lex_dania' as const,
+    sections: sections.map((part) => {
+      const nested = provisions.filter((provision) => provision.path.startsWith(`${part.path}.`));
+      const first = nested[0]?.node.label;
+      const last = nested.at(-1)?.node.label;
+      return {
+        kind: part.node.kind,
+        ...partSummary(tree, part),
+        ...(first && { first_provision: first }),
+        ...(last && { last_provision: last }),
+      };
+    }),
+    provisions: provisions.map((part) => ({
+      ...partSummary(tree, part),
+      headings: part.headings,
+      paragraph_count: childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk').length,
+    })),
+    annexes: nodes
+      .filter(({ node }) => annexKinds.has(node.kind))
+      .map((part) => partSummary(tree, part)),
+    commencement: nodes
+      .filter(({ node, path }) => {
+        if (!commencementKinds.has(node.kind)) return false;
+        const parent = tree.nodes.get(path.slice(0, path.lastIndexOf('.')));
+        return !parent || !commencementKinds.has(parent.node.kind);
+      })
+      .map((part) => partSummary(tree, part)),
+    body_selector: selector(tree, 'body'),
+  };
+}
+
+/** Validate caller selectors without interpreting them as URLs or file paths. */
+export function validateTextSelector(value: string, offset: number): void {
+  if ((value === 'body' && offset === 0) || selectorPattern.test(value)) return;
+  throw validationError(
+    value === 'body'
+      ? 'Use the versioned selector to continue paging.'
+      : 'Invalid document text selector.',
+    {
+      reason: 'invalid_provision_request',
+    },
+  );
+}
+
+function associated<T>(
+  items: { start: number; end: number; value: T }[],
+  start: number,
+  end: number,
+): T[] {
+  return [
+    ...new Set(
+      items.filter((item) => item.start < end && item.end > start).map(({ value }) => value),
+    ),
+  ];
+}
+
+function lowerBound(positions: number[], target: number): number {
+  let low = 0;
+  let high = positions.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const position = positions[middle];
+    if (position !== undefined && position < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/** Read one page with Unicode code point offsets, favoring original block boundaries. */
+export function selectText(tree: ContentTree, requested: string, offset = 0, limit = pageSize) {
+  validateTextSelector(requested, offset);
+  const pinned = selectorPattern.exec(requested);
+  if (pinned && pinned[1] !== tree.digest) {
+    throw conflict('Document text or revision changed since the selector was issued.', {
+      reason: 'selector_changed',
+    });
+  }
+  const path = pinned?.[2] ?? 'body';
+  const part = tree.nodes.get(path);
+  if (!part)
+    return { kind: 'not_found' as const, selector: requested, guidance: missingAddressGuidance };
+  const total = part.end - part.start;
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1) {
+    throw validationError(
+      'Text pagination requires a valid code point offset and a positive integer limit.',
+      {
+        reason: 'invalid_provision_request',
+      },
+    );
+  }
+  const maxEnd = Math.min(offset + limit, total);
+  let end = maxEnd;
+  if (maxEnd < total) {
+    const afterBoundary = lowerBound(tree.boundaries, part.start + maxEnd + 1);
+    const boundary = (tree.boundaries[afterBoundary - 1] ?? part.start) - part.start;
+    if (boundary > offset) end = boundary;
+  }
+  const startPoint = part.start + Math.min(offset, total);
+  const endPoint = part.start + end;
+  const text = tree.text.slice(
+    startPoint + lowerBound(tree.astralPositions, startPoint),
+    endPoint + lowerBound(tree.astralPositions, endPoint),
+  );
+  const page = { offset, limit, total, next_offset: end < total ? end : null };
+  const attachments = associated(tree.attachments, part.start + offset, part.start + end);
+  if (tree.kind === 'legacy_text') {
+    return {
+      kind: 'legacy_text' as const,
+      selector: selector(tree, path),
+      text,
+      page,
+      attachments,
+      guidance: `${legacyTextGuidance} ${continueGuidance}`,
+    };
+  }
+  return {
+    kind: 'text' as const,
+    selector: selector(tree, path),
+    label: partSummary(tree, part).label,
+    text,
+    page,
+    footnotes: associated(tree.footnotes, part.start + offset, part.start + end),
+    attachments,
+  };
+}
+
+function matchingListItems(
+  tree: ContentTree,
+  enclosing: LocatedNode,
+  value: string,
+  type: 'number' | 'letter',
+) {
+  const prefix = `${enclosing.path}.`;
+  return [...tree.nodes.values()].filter(({ node, path, addressable }) => {
+    if (!addressable || node.kind !== 'Indentatio' || !path.startsWith(prefix)) return false;
+    const mark = node.label
+      ?.trim()
+      .replace(/[.)]+$/, '')
+      .toLowerCase();
+    if (mark !== value) return false;
+    if (node.listStyle === 'Nummer') return type === 'number';
+    if (node.listStyle === 'Litra') return type === 'letter';
+    return type === 'number' ? /^\d+$/.test(mark) : /^\p{L}$/u.test(mark);
+  });
+}
+
+/** Read one semantic address or return explicit source-order alternatives for an ambiguous address. */
+export function selectAddress(tree: ContentTree, address: string) {
+  const parsed = parseProvisionAddress(address);
+  if (!parsed) {
+    throw validationError('Invalid Danish provision address.', {
+      reason: 'invalid_provision_request',
+    });
+  }
+  if (tree.kind === 'legacy_text') return selectText(tree, 'body');
+  const nodes = [...tree.nodes.values()];
+  const mainKind =
+    parsed.kind === 'chapter' ? 'Kapitel' : parsed.kind === 'annex' ? 'Bilag' : 'Paragraf';
+  let matches = nodes.filter(({ node, addressable }) => {
+    if (
+      parsed.kind === 'annex' ? !annexKinds.has(node.kind) : node.kind !== mainKind || !addressable
+    )
+      return false;
+    const sourceId = node.localId?.replace(/\s/g, '').toLowerCase();
+    if (sourceId) return sourceId === parsed.id;
+    return node.label
+      ? parseProvisionAddress(node.label.replace(/\.$/, ''))?.id === parsed.id
+      : false;
+  });
+  if (parsed.kind === 'provision') {
+    const { subsection, number, letter } = parsed;
+    if (subsection || number || letter) {
+      matches = matches.flatMap((part) => {
+        const paragraphs = childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk');
+        const chosen = paragraphs[Number(subsection ?? '1') - 1];
+        return chosen ? [chosen] : [];
+      });
+    }
+    if (number)
+      matches = matches.flatMap((part) => matchingListItems(tree, part, number, 'number'));
+    if (letter)
+      matches = matches.flatMap((part) => matchingListItems(tree, part, letter, 'letter'));
+  }
+  const match = matches[0];
+  if (!match) return { kind: 'not_found' as const, address, guidance: missingAddressGuidance };
+  const summary = partSummary(tree, match);
+  const label =
+    parsed.kind === 'provision'
+      ? (normalizeProvisionAddress(address) ?? summary.label)
+      : summary.label;
+  if (matches.length > 1) {
+    return {
+      kind: 'outline' as const,
+      address,
+      label,
+      selector: selector(tree, 'body'),
+      characters: matches.reduce((total, part) => total + part.end - part.start, 0),
+      parts: matches.map((part) => {
+        const summary = partSummary(tree, part);
+        const path = [...part.headings, summary.label].join(' / ');
+        return { label: path, selector: summary.selector, characters: summary.characters };
+      }),
+    };
+  }
+  if (summary.characters > pageSize) {
+    const parts = childrenOf(tree, match).filter(({ start, end }) => end > start);
+    return {
+      kind: 'outline' as const,
+      address,
+      label,
+      selector: summary.selector,
+      characters: summary.characters,
+      parts: (parts.length ? parts : [match]).map((part) => partSummary(tree, part)),
+    };
+  }
+  return {
+    kind: 'found' as const,
+    address,
+    label,
+    headings: match.headings,
+    text: tree.text.slice(match.startUnit, match.endUnit),
+    footnotes: associated(tree.footnotes, match.start, match.end),
+    attachments: associated(tree.attachments, match.start, match.end),
+  };
+}

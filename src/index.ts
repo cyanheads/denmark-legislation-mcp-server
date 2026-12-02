@@ -1,35 +1,35 @@
 #!/usr/bin/env node
 /**
- * @fileoverview denmark-legislation-mcp-server MCP server entry point.
+ * @fileoverview Start the Retsinformation MCP server.
  * @module index
  */
-
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { dklawListReference } from './mcp-server/tools/definitions/dklaw-list-reference.tool.js';
+import { dklawSearchDocuments } from './mcp-server/tools/definitions/dklaw-search-documents.tool.js';
+import { getDocumentTool } from './mcp-server/tools/definitions/get-document.tool.js';
+import { getProvisionsTool } from './mcp-server/tools/definitions/get-provisions.tool.js';
+import { getRelations } from './mcp-server/tools/definitions/get-relations.tool.js';
+import { listVersions } from './mcp-server/tools/definitions/list-versions.tool.js';
+import { lookupCitationTool } from './mcp-server/tools/definitions/lookup-citation.tool.js';
+import { dklawTrackChanges } from './mcp-server/tools/definitions/track-changes.tool.js';
+import { disposeSources } from './services/retsinformation-http/source.js';
 
 await createApp({
   name: 'denmark-legislation-mcp-server',
   title: 'denmark-legislation-mcp-server',
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  tools: [
+    dklawSearchDocuments,
+    getProvisionsTool,
+    getDocumentTool,
+    listVersions,
+    getRelations,
+    lookupCitationTool,
+    dklawTrackChanges,
+    dklawListReference,
+  ],
+  sessionMode: 'stateless',
+  instructions:
+    'Search Retsinformation in Danish or resolve a citation, then pass its canonical ELI to the document, provision, version or relation tools. A consolidation can have later amendments that its text does not incorporate. Use the publication date for new documents and the latest change date for feed events. Kilde: Retsinformation (Civilstyrelsen). This server is independent of Civilstyrelsen.',
+  teardown: () => disposeSources(),
 });

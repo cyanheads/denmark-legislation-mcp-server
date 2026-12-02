@@ -1,0 +1,247 @@
+/**
+ * @fileoverview Project official metadata, source relationships and optional parliamentary history.
+ * @module services/document/document-metadata
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import type { parseLexDania } from '../document-text/lex-dania.js';
+import { parseDanishDate } from '../eli/calendar.js';
+import { parseAccession, parseEli } from '../eli/identifier.js';
+import { type EliMetadata, metadata, relationSchema } from '../eli/metadata.js';
+import type { ResolvedDocument } from '../eli/resolve.js';
+import { documentTypeById } from '../reference/document-types.js';
+import { historicalCauseLabel } from '../reference/reference.js';
+import type { RequestContext } from '../retsinformation-http/source.js';
+import { isOptionalDocumentFailure, type readWebsiteDocument } from './load-document-text.js';
+
+type Match = Extract<ResolvedDocument, { found: true }>;
+type ParsedXml = ReturnType<typeof parseLexDania>;
+type WebsiteDocument = NonNullable<Awaited<ReturnType<typeof readWebsiteDocument>>>;
+
+const isoDate = z.iso.date();
+const localDateTime = z.iso.datetime({ local: true, offset: true });
+function date(value: string | undefined): string | undefined {
+  const result = isoDate.safeParse(value);
+  return result.success ? result.data : undefined;
+}
+
+function statusDate(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const ordinary = date(value) ?? parseDanishDate(value, 'search') ?? parseDanishDate(value, 'eli');
+  if (ordinary) return ordinary;
+  const result = localDateTime.safeParse(value);
+  return result.success ? result.data : undefined;
+}
+
+/** Add only explicit text status and corroborated source metadata to the resolved identity. */
+export function documentIdentity(match: Match, parsed?: ParsedXml, website?: WebsiteDocument) {
+  const { document, resolved_from, notices } = match;
+  const source = parsed?.metadata;
+  const status = source?.status?.toLowerCase();
+  const currentText =
+    status === 'valid'
+      ? true
+      : status === 'historic' || status === 'historical'
+        ? false
+        : website
+          ? !website.isHistorical
+          : undefined;
+  const accession =
+    document.accession ??
+    (source?.accession && parseAccession(source.accession)) ??
+    website?.accessionNumber;
+  const title = document.title ?? source?.title ?? website?.title;
+  const ministry = document.ministry ?? source?.ministry;
+  const shortName = document.short_name ?? website?.shortName;
+  const signedOn = document.signed_on ?? date(source?.signed_on);
+  return {
+    found: true as const,
+    document: {
+      ...document,
+      ...(accession && { accession }),
+      ...(title && { title }),
+      ...(ministry && { ministry }),
+      ...(shortName && { short_name: shortName }),
+      ...(signedOn && { signed_on: signedOn }),
+      ...(currentText !== undefined && { current_text: currentText }),
+    },
+    resolved_from,
+    notices: [...notices],
+  };
+}
+
+/** Preserve graph publication semantics separately from the LexDania edition date. */
+export function additionalMetadata(
+  graph: EliMetadata,
+  parsed?: ParsedXml,
+  website?: WebsiteDocument,
+) {
+  const source = parsed?.metadata;
+  const signatories = source?.signatories ?? graph.signatories;
+  const medium = graph.medium ?? source?.medium;
+  const celex = source?.celex ?? graph.celex;
+  const stoppedAt =
+    statusDate(source?.stopped_being_current_at) ??
+    graph.stopped_being_current_at ??
+    statusDate(website?.historicalDate ?? undefined);
+  const edition = date(source?.published_on);
+  return {
+    ...(signatories && { signatories }),
+    ...(medium && { medium }),
+    ...(celex && { celex }),
+    ...(graph.in_force !== undefined && { in_force: graph.in_force }),
+    ...(source?.status !== undefined && { xml_status: source.status }),
+    ...(edition && { xml_edition_on: edition }),
+    ...(stoppedAt && { stopped_being_current_at: stoppedAt }),
+    ...(graph.date_no_longer_in_force !== undefined && {
+      date_no_longer_in_force: graph.date_no_longer_in_force,
+    }),
+    ...(graph.superseded_by && { superseded_by: graph.superseded_by }),
+  };
+}
+
+/** Keep graph link counts independent of website group membership or expansion. */
+export function relationCounts(graph: EliMetadata) {
+  return relationSchema.options.flatMap((relation) => {
+    const links = graph.relations[relation];
+    if (!links?.length) return [];
+    const tool =
+      relation === 'consolidates' || relation === 'consolidated_by'
+        ? ('dklaw_list_versions' as const)
+        : ('dklaw_get_relations' as const);
+    return [
+      {
+        relation,
+        count: new Set(links.map((link) => link.eli_path)).size,
+        source: 'eli_jsonld' as const,
+        tool,
+      },
+    ];
+  });
+}
+
+/** Merge exact identified XML amendments with graph references without guessing ELI identities. */
+export async function pendingAmendments(
+  graph: EliMetadata,
+  parsed: ParsedXml | undefined,
+  request: RequestContext,
+  notices: string[],
+) {
+  const targets = graph.document.eli_path.startsWith('/eli/fob/')
+    ? []
+    : (graph.relations.changed_by ?? []).filter(
+        (target) => target.eli_path !== graph.document.eli_path,
+      );
+  const graphTargets = new Map(targets.map((target) => [target.eli_path, target]));
+  const backwards = new Set(
+    [...(graph.relations.changes ?? []), ...(graph.relations.consolidates ?? [])].map(
+      (target) => target.eli_path,
+    ),
+  );
+  const sourceAmendments = parsed?.changes ?? [];
+  const selectedAccession = graph.document.accession ?? parsed?.metadata.accession;
+  const signedOn = graph.document.signed_on ?? date(parsed?.metadata.signed_on);
+  const lookupByAccession = new Map<string, Awaited<ReturnType<typeof metadata>>>();
+  const pending = new Map<
+    string,
+    {
+      eli_path?: string;
+      eli_uri?: string;
+      accession?: string;
+      signed_on?: string;
+      title?: string;
+    }
+  >(graphTargets);
+  let unresolvedMatches = false;
+  for (const change of sourceAmendments) {
+    const accession = change.accession && parseAccession(change.accession);
+    const signed = date(change.signed_on);
+    if (accession && accession === selectedAccession) continue;
+    if (signedOn && signed && signed < signedOn) continue;
+    let verified: Awaited<ReturnType<typeof metadata>> = null;
+    if (accession && (graphTargets.size || backwards.size)) {
+      if (!lookupByAccession.has(accession)) {
+        try {
+          lookupByAccession.set(accession, await metadata(accession, request));
+        } catch (error) {
+          if (!isOptionalDocumentFailure(error, request)) throw error;
+          lookupByAccession.set(accession, null);
+        }
+      }
+      verified = lookupByAccession.get(accession) ?? null;
+      if (!verified && graphTargets.size) unresolvedMatches = true;
+    }
+    const identity = verified?.document;
+    if (identity?.eli_path === graph.document.eli_path) continue;
+    if (identity && backwards.has(identity.eli_path) && !graphTargets.has(identity.eli_path))
+      continue;
+    if (!accession && !signed && !change.title) continue;
+    const key = identity?.eli_path ?? (accession || JSON.stringify([signed, change.title]));
+    const title = change.title ?? identity?.title;
+    const signedDate = signed ?? identity?.signed_on;
+    pending.set(key, {
+      ...(identity && { eli_path: identity.eli_path, eli_uri: identity.eli_uri }),
+      ...(accession && { accession }),
+      ...(signedDate && { signed_on: signedDate }),
+      ...(title && { title }),
+    });
+  }
+  if (unresolvedMatches)
+    notices.push('Some XML amendment accessions could not be matched to graph links.');
+  if (pending.size) {
+    notices.push(
+      'Pending amendments are absent from the selected text. Check each amendment’s commencement provisions and relations before determining when it applies.',
+    );
+  }
+  if (!parsed || parsed.kind === 'unavailable') {
+    notices.push(
+      'Pending-amendment coverage includes the available source references for this revision.',
+    );
+  }
+  return [...pending.values()];
+}
+
+/** Project optional website history without following parliamentary or external links. */
+export function parliamentaryHistory(website: WebsiteDocument | null, notices: string[]) {
+  const groups = website?.caseHistoryReferenceGroup;
+  if (!groups)
+    notices.push('Retsinformation did not supply parliamentary history groups for this document.');
+  const id = website?.historicalCauseId;
+  const label = id == null ? undefined : historicalCauseLabel(id);
+  const note = website?.historicalCauseNote ?? undefined;
+  return {
+    bill_history: groups
+      ? {
+          coverage: 'exact' as const,
+          groups: groups.map((group) => ({
+            heading: group.heading,
+            ...(group.stateLabel != null && { state_label: group.stateLabel }),
+            references: group.references.map((reference) => {
+              const eli = reference.eliUri && parseEli(reference.eliUri);
+              const typeId = reference.documentTypeId;
+              const type =
+                typeId !== undefined && typeId > 0 ? documentTypeById(typeId) : undefined;
+              return {
+                short_name: reference.shortName,
+                title: reference.title,
+                presentation_name: reference.presentationName,
+                ...(eli && eli),
+                ...(typeId !== undefined &&
+                  typeId > 0 && {
+                    type: {
+                      id: typeId,
+                      ...(type?.code && { code: type.code }),
+                      ...(type && { name: type.name }),
+                    },
+                  }),
+                ...(reference.externalLink && { external_url: reference.externalLink }),
+              };
+            }),
+          })),
+        }
+      : { coverage: 'unavailable' as const },
+    ...(id != null && {
+      historical_cause: { id, ...(label && { label }), ...(note !== undefined && { note }) },
+    }),
+  };
+}
