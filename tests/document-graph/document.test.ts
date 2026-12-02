@@ -130,6 +130,60 @@ it('follows the consolidation and distinguishes pending amendments and commencem
   );
 });
 
+it('reads the first ten addresses and preserves deferred addresses before validating them', async () => {
+  const document = '/eli/lta/2024/792';
+  publisher({
+    [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`${document}/xml`]: lexDania(accession, body),
+  });
+  const accepted = [
+    '§ 1 a, stk. 2, nr. 1, litra a',
+    ...Array.from({ length: 9 }, (_, i) => `§ ${i + 2}`),
+  ];
+  const remaining = ['  § 1 a, stk. 1  ', '§ mangler'];
+  const result = await runToolContract(getProvisionsTool, {
+    document,
+    provisions: [...accepted, ...remaining],
+  });
+  expect(output(result)).toMatchObject({
+    results: accepted.map((address, i) => ({
+      address,
+      ...(i === 0
+        ? { kind: 'found', text: expect.stringContaining('Valgt øregel') }
+        : { kind: 'not_found' }),
+    })),
+    has_more: true,
+    remaining_provisions: remaining,
+    batch_guidance: expect.stringContaining('dklaw_get_provisions'),
+  });
+  expect(rendered(result)[0]).toBe(JSON.stringify(result.structuredContent, null, 2));
+  const exact = output(
+    await runToolContract(getProvisionsTool, { document, provisions: accepted }),
+  );
+  expect(exact).toMatchObject({ has_more: false });
+  expect(exact).not.toHaveProperty('remaining_provisions');
+  expect(exact).not.toHaveProperty('batch_guidance');
+  expectFailure(
+    await runToolContract(getProvisionsTool, { document, provisions: remaining }),
+    JsonRpcErrorCode.ValidationError,
+    'invalid_provision_request',
+    'topic provisions',
+  );
+});
+
+it('preserves a confirmed document miss for an oversized batch', async () => {
+  const document = '/eli/lta/2024/793';
+  const calls = publisher({ [`${document}.json`]: new Response(null, { status: 404 }) });
+  const result = await runToolContract(getProvisionsTool, {
+    document,
+    provisions: Array.from({ length: 11 }, () => '§ 1'),
+  });
+  expect(output(result)).toMatchObject({ found: false, reason: 'not_found' });
+  expect(output(result)).not.toHaveProperty('remaining_provisions');
+  expect(rendered(result)[0]).toBe(JSON.stringify(result.structuredContent, null, 2));
+  expect(calls.map(({ pathname }) => pathname)).toEqual([`${document}.json`]);
+});
+
 it('keeps legacy outline metadata-only and pins the HTML stream for Unicode continuation', async () => {
   const document = '/eli/lta/1999/413';
   const legacyAccession = 'B19990041305';
@@ -146,7 +200,7 @@ it('keeps legacy outline metadata-only and pins the HTML stream for Unicode cont
   });
   expect(calls.map(({ pathname }) => pathname)).toEqual([`${document}.json`, `${document}/xml`]);
   const first = getProvisionsTool.output.parse(
-    output(await runToolContract(getProvisionsTool, { document, limit: 2 })),
+    output(await runToolContract(getProvisionsTool, { document, selector: '  ', limit: 2 })),
   );
   if (!first.found) throw new Error('Expected legacy text.');
   const page = first.results?.[0];

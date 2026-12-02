@@ -11,22 +11,12 @@
 
 ---
 
-## What's Next?
+## Retsinformation
 
-When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
-
-1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
-2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
-3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
-4. **Add services** — scaffold domain service integrations using the `add-service` skill
-5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
-6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
-7. **Run `devcheck`** — lint, format, typecheck, and security audit
-8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
-9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
-10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
-
-Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
+- Register the eight read-only `dklaw_*` tools in `src/index.ts`. See [docs/design.md](docs/design.md) for source roles, identifier grammar, pagination, and graph coverage. HTTP defaults to stateless sessions.
+- Use the canonical ELI and `version: "as_given"` for returned text selectors. Use `next_offset` to continue a text page and resubmit `remaining_citations` or `remaining_provisions` as the next batch. Keep the document and version when continuing provisions.
+- Preserve the source's `current_text` flag separately from `in_force`. Later amendments require checking their commencement clauses. Retain provenance, coverage, canonical links, and Danish source text.
+- Keep fixed Retsinformation hosts, validation at the adapters, and the shared pacing and cancellation rules in `src/services/retsinformation-http/source.ts`.
 
 ---
 
@@ -38,7 +28,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 - **Need input the caller didn't supply?** `return ctx.requestInput(...)` and read `ctx.inputs` when the handler is re-entered. Never `await` for user input mid-handler.
 - **Secrets in env vars only** — never hardcoded.
 - **Cut noise.** Add only what earns its place: no speculative generality, no guards for states the framework already prevents (Zod-validated params, classified errors), no abstraction until a third caller proves it, no option nothing sets.
-- **Close the loop on issues.** When implementing work tracked by a GitHub issue, comment on the issue with what landed and close it. Do both — a comment without a close leaves stale issues open; a close without a comment leaves no record of what shipped. The comment is for future readers — state the concrete changes, not the conversation that produced them.
+- **Close the loop on issues after release.** Link the shipped fix in the issue and close it when the release is available.
 
 ---
 
@@ -247,19 +237,19 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ```text
 src/
   index.ts                              # createApp() entry point
-  config/
-    server-config.ts                    # Server-specific env vars (Zod schema)
   services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+    changes/                            # Publication windows and change feeds
+    document/                           # Public document metadata and results
+    document-text/                      # LexDania and legacy HTML parsing and text selectors
+    eli/                                # Identifier resolution and source metadata
+    graph/                              # Versions and document relations
+    reference/                          # Offline Retsinformation vocabulary
+    retsinformation-http/               # Shared source request bounds, pacing, and caches
+    website/                            # Website search and document adapters
   mcp-server/
     tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+      *.tool.ts                         # Tool schemas and handlers
+tests/                                  # Discovery, document/graph, and source recovery tests
 ```
 
 ---

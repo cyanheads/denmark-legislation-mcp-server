@@ -33,7 +33,7 @@ import { requestContext } from '../../../services/retsinformation-http/source.js
 export const getDocumentTool = tool('dklaw_get_document', {
   title: 'Get Danish legal document',
   description:
-    'Read Retsinformation metadata, source links, pending amendments, and the outline of a Danish legal document. Copy an outline selector to dklaw_get_provisions to read exact text. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
+    'Read Retsinformation metadata, source links, pending amendments, and the outline of a Danish legal document. Read outline text with dklaw_get_provisions using the selected outline selector, the returned canonical ELI as document, and version as_given. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     document: documentInput,

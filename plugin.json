@@ -11,5 +11,20 @@
   "homepage": "https://github.com/cyanheads/denmark-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/denmark-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"]
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "denmark",
+    "legislation",
+    "retsinformation",
+    "eli",
+    "ai-agents",
+    "ai-tools",
+    "cyanheads"
+  ]
 }

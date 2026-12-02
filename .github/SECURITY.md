@@ -7,7 +7,7 @@ versions are not patched — upgrade to the current release.
 
 ## Reporting a Vulnerability
 
-Send security reports privately to [security@caseyjhand.com](mailto:security@caseyjhand.com).
+Submit a private report through [GitHub](https://github.com/cyanheads/denmark-legislation-mcp-server/security/advisories/new) or email [security@caseyjhand.com](mailto:security@caseyjhand.com).
 
 Include a minimal reproduction where possible, with any API keys, tokens, or
 credentials redacted — a placeholder is enough to show the shape. You'll

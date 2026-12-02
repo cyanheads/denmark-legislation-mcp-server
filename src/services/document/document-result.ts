@@ -296,10 +296,14 @@ export const getProvisionsResult = flatResult(
     results: z
       .array(result)
       .describe('Requested addresses in input order or one body or selector result.'),
+    remaining_provisions: stringList(
+      'Unprocessed addresses in input order, present when the batch exceeds ten.',
+    ),
+    batch_guidance: guidance,
     has_more: z
       .boolean()
       .describe(
-        'Whether a text page has a next offset or an address returned a continuation outline.',
+        'Whether addresses remain, a text page has a next offset, or an address returned a continuation outline.',
       ),
   }),
 );

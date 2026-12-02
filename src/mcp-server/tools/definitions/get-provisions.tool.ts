@@ -25,11 +25,13 @@ import { parseProvisionAddress } from '../../../services/document-text/provision
 import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
+const provisionBatchSize = 10;
+
 /** Read exact source addresses or page a pinned text selection in Unicode code points. */
 export const getProvisionsTool = tool('dklaw_get_provisions', {
   title: 'Read Danish legal provisions',
   description:
-    'Read Danish provisions, chapters, annexes, or a body text page. Use Danish addresses such as § 1 a, stk. 2, nr. 1, litra a. To read an outline selector from dklaw_get_document, use the returned canonical ELI and version as_given. For the next page, also send next_offset as offset. Check the pending amendments and their commencement clauses separately.',
+    'Read Danish provisions, chapters, annexes, or a body text page. Use Danish addresses such as § 1 a, stk. 2, nr. 1, litra a. For any returned selector, send it with the result’s canonical ELI as document and version as_given. Send next_offset as offset to continue a page. Check pending amendments and their commencement clauses separately.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     document: documentInput,
@@ -41,16 +43,16 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     provisions: z
       .array(z.string().describe('Danish § address, Kapitel number, or Bilag number.'))
       .min(1)
-      .max(10)
       .optional()
       .describe(
-        'One to ten ordered Danish addresses. Omit selector, offset, and limit when using addresses.',
+        'Ordered Danish addresses. Reads the first ten per call. Omit selector, offset, and limit when using addresses.',
       ),
     selector: z
       .string()
+      .trim()
       .optional()
       .describe(
-        'Versioned selector from dklaw_get_document or a previous page, or body for the first page. Defaults to body when addresses are omitted.',
+        'Versioned selector from dklaw_get_document or dklaw_get_provisions. When addresses are omitted, a blank or omitted selector reads the first page of the body.',
       ),
     offset: z
       .int()
@@ -87,7 +89,8 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       code: JsonRpcErrorCode.Conflict,
       thrownBy: 'service',
       when: 'Document text or revision changed since the selector was issued.',
-      recovery: 'Refresh the selectors with dklaw_get_document and retry dklaw_get_provisions.',
+      recovery:
+        'Refresh the selectors with dklaw_get_document or restart a body read at offset 0. Use the returned canonical ELI and version as_given for a versioned selector.',
     },
     {
       reason: 'source_unavailable',
@@ -107,10 +110,11 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     },
   ],
   async handler(input, ctx) {
-    const { provisions, offset, limit } = input;
-    const selector = input.selector ?? 'body';
+    const { offset, limit, selector } = input;
+    const provisions = input.provisions?.slice(0, provisionBatchSize);
+    const remaining = input.provisions?.slice(provisionBatchSize);
     if (provisions) {
-      if (input.selector !== undefined || offset !== undefined || limit !== undefined) {
+      if (selector || offset !== undefined || limit !== undefined) {
         throw ctx.fail(
           'invalid_provision_request',
           'Use either provisions or selector pagination.',
@@ -123,7 +127,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
         );
       }
     } else {
-      validateTextSelector(selector, offset ?? 0);
+      validateTextSelector(selector || 'body', offset ?? 0);
     }
     const request = requestContext(ctx.signal);
     const resolved = await resolve(input.document, input.version, request);
@@ -143,17 +147,24 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
         ]
       : provisions && tree.kind === 'lex_dania'
         ? provisions.map((address) => selectAddress(tree, address))
-        : [selectText(tree, selector, offset, limit)];
+        : [selectText(tree, selector || 'body', offset, limit)];
     return {
       ...identity,
       version: input.version,
       pending_amendments: await pendingAmendments(graph, source.parsed, request, identity.notices),
       links: graph.links,
       results,
-      has_more: results.some(
-        (result) =>
-          result.kind === 'outline' || ('page' in result && result.page.next_offset !== null),
-      ),
+      ...(remaining?.length && {
+        remaining_provisions: remaining,
+        batch_guidance:
+          'Call dklaw_get_provisions again with the same document and version and use remaining_provisions as provisions.',
+      }),
+      has_more:
+        Boolean(remaining?.length) ||
+        results.some(
+          (result) =>
+            result.kind === 'outline' || ('page' in result && result.page.next_offset !== null),
+        ),
     };
   },
   format: (result) => [

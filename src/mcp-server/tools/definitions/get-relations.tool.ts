@@ -38,7 +38,7 @@ export const getRelations = tool('dklaw_get_relations', {
   errors: [
     {
       reason: 'invalid_identifier',
-      code: JsonRpcErrorCode.InvalidParams,
+      code: JsonRpcErrorCode.ValidationError,
       when: 'The document identifier syntax is malformed.',
       recovery: 'Use dklaw_list_reference with topic identifiers to check the accepted forms.',
       thrownBy: 'service',

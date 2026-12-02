@@ -4,14 +4,14 @@
   "version": "0.1.0",
   "description": "Search Danish legislation, read provisions, and trace amendments in Retsinformation via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/denmark-legislation-mcp-server#readme",
   "repository": "https://github.com/cyanheads/denmark-legislation-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "typescript", "bun", "stdio", "streamable-http", "denmark", "legislation", "retsinformation", "eli", "ai-agents", "ai-tools", "cyanheads"],
   "mcpServers": {
     "denmark-legislation-mcp-server": {
       "command": "npx",

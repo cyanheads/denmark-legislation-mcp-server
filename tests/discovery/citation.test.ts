@@ -177,16 +177,38 @@ it('reports a successful null metadata body as malformed, not an authoritative 4
   expect(calls).toHaveLength(1);
 });
 
-it.each([
-  { citations: [] },
-  { citations: ['  '] },
-  { citations: Array.from({ length: 26 }, () => 'Lov') },
-])('rejects a malformed batch', async ({ citations }) => {
-  const calls = stubHttp(() => Response.error());
-  const result = await runToolContract(lookupCitationTool, { citations });
-  expect(result.structuredContent).toMatchObject({
-    error: { code: JsonRpcErrorCode.InvalidParams },
+it('returns the first 25 citations and preserves the exact remaining inputs', async () => {
+  const found = '/eli/lta/2024/780';
+  const missing = '/eli/lta/2024/781';
+  const calls = stubHttp((url) =>
+    url.pathname === `${found}.json` ? graph(found) : new Response(null, { status: 404 }),
+  );
+  const accepted = [found, missing, ...Array.from({ length: 23 }, () => found)];
+  const remaining = ['  /eli/lta/2024/290  ', '§ "1"'];
+  const result = await runToolContract(lookupCitationTool, {
+    citations: [...accepted, ...remaining],
   });
-  expect(rendered(result).join('\n')).toContain('dklaw_lookup_citation');
-  expect(calls).toEqual([]);
+  const partial = lookupCitationTool.output.parse(result.structuredContent);
+  expect(partial).toMatchObject({
+    results: accepted.map((citation) => ({ citation, found: citation === found })),
+    remaining_citations: remaining,
+    batch_guidance: expect.stringContaining('dklaw_lookup_citation'),
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  expect(calls.map((url) => url.pathname)).toEqual([`${found}.json`, `${missing}.json`]);
+  const exact = await runToolContract(lookupCitationTool, { citations: accepted });
+  expect(exact.structuredContent).toEqual({ results: partial.results });
 });
+
+it.each([{ citations: [] }, { citations: ['  '] }])(
+  'rejects a malformed batch',
+  async ({ citations }) => {
+    const calls = stubHttp(() => Response.error());
+    const result = await runToolContract(lookupCitationTool, { citations });
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams },
+    });
+    expect(rendered(result).join('\n')).toContain('dklaw_lookup_citation');
+    expect(calls).toEqual([]);
+  },
+);

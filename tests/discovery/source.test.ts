@@ -1,10 +1,61 @@
 /** @fileoverview Shared Retsinformation transport pacing, request scope and cancellation. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { dklawSearchDocuments } from '@/mcp-server/tools/definitions/dklaw-search-documents.tool.js';
 import { readJson, requestContext } from '@/services/retsinformation-http/source.js';
+import { stubDnsFailure, stubLookup } from '../dns-fixture.js';
 import { expectFailure, origin, rendered, searchResponse, stubHttp } from './http-fixture.js';
+
+it('rejects a non-public publisher address before making the HTTP request', async () => {
+  stubLookup(async () => [{ address: '10.0.0.1', family: 4 }]);
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const result = await runToolContract(dklawSearchDocuments, { query: 'adresse' });
+  expectFailure(result, JsonRpcErrorCode.ServiceUnavailable, 'source_unavailable', 'Retry later');
+  expect(rendered(result).join('\n')).not.toContain('10.0.0.1');
+  expect(calls).toEqual([]);
+});
+
+it('surfaces a resolver failure as a retryable source error before fetching', async () => {
+  vi.useFakeTimers();
+  stubDnsFailure();
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const pending = runToolContract(dklawSearchDocuments, { query: 'opløsning' });
+  await vi.advanceTimersByTimeAsync(400);
+  const result = await pending;
+  expectFailure(result, JsonRpcErrorCode.ServiceUnavailable, 'source_unavailable', 'Retry later');
+  expect(result.structuredContent).toMatchObject({ error: { data: { retryable: true } } });
+  expect(rendered(result).join('\n')).not.toContain('Fixture resolver failure');
+  expect(calls).toEqual([]);
+});
+
+it('preserves caller cancellation while waiting for DNS', async () => {
+  const started = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<{ address: string; family: number }[]>();
+  const controller = new AbortController();
+  stubLookup(() => {
+    started.resolve();
+    return answer.promise;
+  });
+  const calls = stubHttp(() => {
+    started.resolve();
+    return searchResponse([], 0, 25);
+  });
+  const pending = runToolContract(
+    dklawSearchDocuments,
+    { query: 'afbryd' },
+    { context: { signal: controller.signal } },
+  );
+  await started.promise;
+  controller.abort();
+  const result = await pending;
+  answer.resolve([{ address: '1.1.1.1', family: 4 }]);
+  expect(result.structuredContent).toMatchObject({
+    error: { code: JsonRpcErrorCode.RequestCancelled },
+  });
+  expect(rendered(result).join('\n')).toMatch(/aborted/i);
+  expect(calls).toEqual([]);
+});
 
 it('starts only two website reads at a time and cancels a queued reader', async () => {
   const started = Promise.withResolvers<void>();
@@ -90,4 +141,12 @@ it('rejects malformed JSON and leaves a redirect unfollowed', async () => {
     );
   }
   expect(calls.map((url) => url.origin)).toEqual([origin, origin]);
+});
+
+it('keeps malformed publisher bytes out of the error and its logged cause', async () => {
+  const sourceText = 'Publisher fixture text';
+  stubHttp(() => new Response(sourceText, { headers: { 'content-type': 'application/json' } }));
+  const pending = readJson('/api/documentsearch', requestContext(new AbortController().signal));
+  await expect(pending).rejects.toThrow('Retsinformation returned malformed JSON.');
+  await expect(pending).rejects.not.toHaveProperty('cause');
 });

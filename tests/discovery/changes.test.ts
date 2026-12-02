@@ -92,7 +92,8 @@ it.each([false, true])('reconciles a drifting count once (persistent: %s)', asyn
       return searchResponse([publication(1), publication(2)], 2, size);
     return searchResponse([publication(1)], 1, size);
   });
-  const result = await runToolContract(dklawTrackChanges, yearEnd);
+  const result = await runToolContract(dklawTrackChanges, { ...yearEnd, medium: '  ' });
+  expect(calls.every((url) => !url.searchParams.has('ppm'))).toBe(true);
   expect(calls).toHaveLength(6);
   if (persistent) {
     expectFailure(result, JsonRpcErrorCode.Conflict, 'window_changed', 'Restart at offset zero');
@@ -283,7 +284,7 @@ it.each([
   const calls = stubHttp(() => Response.error());
   expectFailure(
     await runToolContract(dklawTrackChanges, input),
-    JsonRpcErrorCode.InvalidParams,
+    JsonRpcErrorCode.ValidationError,
     'invalid_filter',
     'Check the date range',
   );

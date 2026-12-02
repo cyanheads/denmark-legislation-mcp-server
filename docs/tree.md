@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-02 00:20:33
+Generated on: 2026-12-02 01:11:20
 
 ```text
 denmark-legislation-mcp-server/
@@ -26,6 +26,7 @@ denmark-legislation-mcp-server/
 ├── changelog/
 │   └── template.md
 ├── docs/
+│   └── design.md
 ├── framework-skills/
 │   ├── add-app-tool/
 │   │   └── SKILL.md
@@ -135,31 +136,73 @@ denmark-legislation-mcp-server/
 │   └── tree.ts
 ├── src/
 │   ├── mcp-server/
-│   │   ├── prompts/
-│   │   │   └── definitions/
-│   │   │       └── echo.prompt.ts
-│   │   ├── resources/
-│   │   │   └── definitions/
-│   │   │       ├── echo-app-ui.app-resource.ts
-│   │   │       └── echo.resource.ts
 │   │   └── tools/
 │   │       └── definitions/
-│   │           ├── echo-app.app-tool.ts
-│   │           └── echo.tool.ts
+│   │           ├── dklaw-list-reference.tool.ts
+│   │           ├── dklaw-search-documents.tool.ts
+│   │           ├── get-document.tool.ts
+│   │           ├── get-provisions.tool.ts
+│   │           ├── get-relations.tool.ts
+│   │           ├── list-versions.tool.ts
+│   │           ├── lookup-citation.tool.ts
+│   │           └── track-changes.tool.ts
+│   ├── services/
+│   │   ├── changes/
+│   │   │   ├── change-feed.ts
+│   │   │   └── publications.ts
+│   │   ├── document/
+│   │   │   ├── document-metadata.ts
+│   │   │   ├── document-result.ts
+│   │   │   └── load-document-text.ts
+│   │   ├── document-text/
+│   │   │   ├── content-tree.ts
+│   │   │   ├── document-text-service.ts
+│   │   │   ├── legacy-html.ts
+│   │   │   ├── lex-dania.ts
+│   │   │   └── provision-address.ts
+│   │   ├── eli/
+│   │   │   ├── calendar.ts
+│   │   │   ├── document-summary.ts
+│   │   │   ├── identifier.ts
+│   │   │   ├── metadata.ts
+│   │   │   ├── resolve.ts
+│   │   │   └── xml.ts
+│   │   ├── graph/
+│   │   │   ├── graph-page.ts
+│   │   │   ├── relations.ts
+│   │   │   ├── version-fallback.ts
+│   │   │   ├── versions.ts
+│   │   │   ├── website-references.ts
+│   │   │   └── website-timeline.ts
+│   │   ├── reference/
+│   │   │   ├── change-reasons.ts
+│   │   │   ├── document-types.ts
+│   │   │   ├── media.ts
+│   │   │   ├── ministries.ts
+│   │   │   └── reference.ts
+│   │   ├── retsinformation-http/
+│   │   │   ├── public-dns.ts
+│   │   │   └── source.ts
+│   │   └── website/
+│   │       ├── document.ts
+│   │       └── search.ts
 │   └── index.ts
 ├── tests/
-│   ├── fuzz/
-│   │   └── echo-tool.fuzz.test.ts
-│   ├── integration/
-│   │   └── echo-contract.int.test.ts
-│   ├── prompts/
-│   │   └── echo.prompt.test.ts
-│   ├── resources/
-│   │   └── echo.resource.test.ts
+│   ├── discovery/
+│   │   ├── changes.test.ts
+│   │   ├── citation.test.ts
+│   │   ├── http-fixture.ts
+│   │   ├── search-reference.test.ts
+│   │   └── source.test.ts
+│   ├── document-graph/
+│   │   ├── document.test.ts
+│   │   ├── graph.test.ts
+│   │   └── publisher-fixture.ts
 │   ├── smoke/
-│   │   └── definitions.smoke.test.ts
-│   └── tools/
-│       └── echo.tool.test.ts
+│   │   └── initialize.test.ts
+│   ├── source-recovery/
+│   │   └── validated-source.test.ts
+│   └── dns-fixture.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

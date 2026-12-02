@@ -4,6 +4,7 @@
  */
 import { McpError, rateLimited, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { createPacer, withRetry } from '@cyanheads/mcp-ts-core/utils';
+import { assertPublicDns } from './public-dns.js';
 
 export interface RequestContext {
   readonly deadlineAtMs: number;
@@ -66,8 +67,8 @@ function sourceUrl(path: string, kind: Kind): URL {
   return url;
 }
 
-function unavailable(message: string, retryable: boolean, cause?: unknown) {
-  return serviceUnavailable(message, { reason: 'source_unavailable', retryable }, { cause });
+function unavailable(message: string, retryable: boolean) {
+  return serviceUnavailable(message, { reason: 'source_unavailable', retryable });
 }
 
 function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<string | null> {
@@ -82,6 +83,7 @@ function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<str
             AbortSignal.timeout(kind === 'atom' ? 22_000 : 8_000),
           ]);
           try {
+            await assertPublicDns(url.hostname, readSignal);
             const headers = new Headers({
               Accept: accept[kind],
               'Accept-Language': 'da',
@@ -136,7 +138,7 @@ function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<str
           } catch (error) {
             gateSignal.throwIfAborted();
             if (error instanceof McpError) throw error;
-            throw unavailable('Retsinformation could not complete the source read.', true, error);
+            throw unavailable('Retsinformation could not complete the source read.', true);
           }
         },
         { signal: attemptSignal },
@@ -214,8 +216,8 @@ function parseJson(text: string): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
-  } catch (error) {
-    throw unavailable('Retsinformation returned malformed JSON.', false, error);
+  } catch {
+    throw unavailable('Retsinformation returned malformed JSON.', false);
   }
   if (parsed === null) throw unavailable('Retsinformation returned a null JSON document.', false);
   return parsed;

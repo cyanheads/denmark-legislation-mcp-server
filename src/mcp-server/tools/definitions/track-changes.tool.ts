@@ -25,7 +25,9 @@ const filterFields = {
     .describe(
       'Use published for new publications, changed for the latest event retained per document.',
     ),
-  medium: mediumSchema.optional().describe('Optional ELI publication medium, such as lta.'),
+  medium: mediumSchema
+    .optional()
+    .describe('ELI publication medium from dklaw_list_reference with topic media, such as lta.'),
   document_types: z
     .array(z.string().trim().min(1).describe('ELI type code or full Danish type name.'))
     .min(1)
@@ -43,6 +45,14 @@ export const dklawTrackChanges = tool('dklaw_track_changes', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...filterFields,
+    medium: z
+      .preprocess(
+        (value) => (typeof value === 'string' && !value.trim() ? undefined : value),
+        filterFields.medium,
+      )
+      .describe(
+        'ELI publication medium from topic media in dklaw_list_reference. Blank or omitted means all media.',
+      ),
     offset: z
       .number()
       .int()
@@ -74,7 +84,7 @@ export const dklawTrackChanges = tool('dklaw_track_changes', {
   errors: [
     {
       reason: 'invalid_filter',
-      code: JsonRpcErrorCode.InvalidParams,
+      code: JsonRpcErrorCode.ValidationError,
       when: 'Dates are reversed, in the future, or optional filters conflict with the requested mode.',
       recovery: 'Check the date range and choose filters for the selected kind.',
     },
