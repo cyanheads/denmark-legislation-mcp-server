@@ -13,7 +13,7 @@ import { requestContext } from '../../../services/retsinformation-http/source.js
 export const getRelationsTool = tool('dklaw_get_relations', {
   title: 'Get Danish document relationships',
   description:
-    'Read amendment, consolidation, legal basis, decision, Ombudsman, commencement, shared EU implementation, shared EU document reference, and publication exemption links for the document as supplied. Groups follow the order of the relation choices. Use status all to include historical subordinate rules and unclassified basis links, and next_offset to continue.',
+    'Read amendment, consolidation, legal basis, decision, Ombudsman statement and follow-up, commencement, shared EU implementation, shared EU document reference, and publication exemption links for the document as supplied. Groups follow the order of the relation choices. Use status all to include historical subordinate rules and unclassified basis links, and next_offset to continue.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...graphPageInput,

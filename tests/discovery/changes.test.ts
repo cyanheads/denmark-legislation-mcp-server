@@ -180,6 +180,22 @@ it('narrows an old publication window when the equivalent ascending index exceed
   ]);
 });
 
+it('expands BEK once and echoes the effective publication type IDs', async () => {
+  const calls = stubHttp(() => searchResponse([], 0, 1));
+  const result = await runToolContract(trackChangesTool, {
+    ...yearEnd,
+    document_types: ['BEK', 'bekh', 'bek', 'FOUC'],
+  });
+  expect(calls).toHaveLength(2);
+  for (const url of calls) {
+    expect(url.searchParams.getAll('dt').sort()).toEqual(['310', '60', '80', '90']);
+  }
+  expect(result.structuredContent).toMatchObject({
+    applied_filters: { document_type_ids: expect.arrayContaining([60, 80, 90, 310]) },
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+});
+
 it('expands a publication classification to repeated type IDs', async () => {
   const calls = stubHttp(({ searchParams }) => {
     expect(searchParams.getAll('dt')).toEqual(['230', '240', '250', '260', '980']);

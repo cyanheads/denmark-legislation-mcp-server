@@ -98,6 +98,39 @@ it('passes repeated type keys, normalizes filters and exposes the second page', 
   expect(rendered(second).join('\n')).toContain('"next_page": null');
 });
 
+it('keeps Lov case-insensitive and distinct from amending acts', async () => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const result = await runToolContract(searchDocumentsTool, {
+    document_types: ['LOV', 'Lov', 'lov'],
+  });
+  expect(result.structuredContent).toMatchObject({ applied_filters: { document_type_ids: [10] } });
+  expect(calls[0]?.searchParams.getAll('dt')).toEqual(['10']);
+});
+
+it.each([
+  ['FOUC', 'fouæ', 310],
+  ['ISPC', 'ispæ', 330],
+  ['EDPC', 'edpæ', 350],
+  ['CF2L', 'æf2l', 450],
+  ['CF3L', 'æf3l', 460],
+  ['CF2B', 'æf2b', 520],
+] as const)(
+  'round-trips result code %s and routing code %s through search',
+  async (code, routing, id) => {
+    const calls = stubHttp(() =>
+      searchResponse([{ ...searchRow(1), documentTypeEliCode: code }], 1, 25),
+    );
+    const result = await runToolContract(searchDocumentsTool, { document_types: [routing, code] });
+    expect(calls[0]?.searchParams.getAll('dt')).toEqual([String(id)]);
+    expect(result.structuredContent).toMatchObject({
+      documents: [{ type: { id, code } }],
+      applied_filters: { document_type_ids: [id] },
+    });
+    expect(rendered(result).join('\n')).toContain(`"id": ${id}`);
+    expect(rendered(result).join('\n')).toContain(`"code": "${code}"`);
+  },
+);
+
 it('keeps padded and ordinary Ombudsman identifiers on a search page', async () => {
   stubHttp(() =>
     searchResponse([searchRow(1, '/eli/fob/2019/0501'), searchRow(2, '/eli/fob/2026/10')], 2, 25),
@@ -318,6 +351,7 @@ it('reports rate limiting after the configured retry', async () => {
 
 it.each([
   ['document_types', { id: 30, code: 'lbkh', aliases: ['lbk'] }],
+  ['document_types', { id: 310, code: 'fouæ', aliases: ['FOUC'] }],
   ['media', { code: 'ltb', search_id: 2 }],
   ['ministries', { id: 1, name: 'Justitsministeriet' }],
   [

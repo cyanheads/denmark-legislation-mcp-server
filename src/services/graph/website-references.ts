@@ -3,6 +3,7 @@
  * @module services/graph/website-references
  */
 import { z } from '@cyanheads/mcp-ts-core';
+import { parseProvisionAddress } from '../document-text/provision-address.js';
 import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
@@ -48,16 +49,28 @@ export const graphRelationSchema = z.enum([
   'shares_eu_implementation',
   'publication_exemption_reference',
   'shares_eu_reference',
+  'follows_up',
+  'followed_up_by',
 ]);
 type GraphRelation = z.infer<typeof graphRelationSchema>;
 
 const amendmentHeading = 'Senere ændringer til forskriften';
+const followUpHeading = 'Opfølgning / Opfølgning til';
+const decisionLegislationHeading = 'Lovgivning, afgørelsen vedrører';
+const appliedRuleHeading = 'Anvendt retsforskrift';
+const followUpByAnchor = new Map<string, GraphRelation>([
+  ['FOUH', 'followed_up_by'],
+  ['FOUC', 'follows_up'],
+]);
 const byHeader = new Map<string, GraphRelation>([
   ['Konsolideret ved', 'consolidated_by'],
   [amendmentHeading, 'changed_by'],
+  ['Senere ændringer til afgørelsen', 'changed_by'],
   ['Ændrer i/ophæver', 'changes'],
   ['Dokumentets indarbejdede forskrifter', 'consolidates'],
   ['Lovgivning forskriften vedrører', 'based_on'],
+  [decisionLegislationHeading, 'based_on'],
+  [appliedRuleHeading, 'based_on'],
   ['Undtaget for offentliggørelse i LT', 'publication_exemption_reference'],
   ['Sætter i kraft', 'commenced_by'],
 ]);
@@ -87,7 +100,11 @@ export const relationRowSchema = documentSummarySchema
         z.string().describe('Source-text provision reference.'),
       ])
       .optional()
-      .describe('Amending provision in the linked document, as reported by the website.'),
+      .describe('Provision reference in the linked document, as reported by the website.'),
+    provisions: z
+      .array(z.string().describe('Explicit Danish provision address.'))
+      .optional()
+      .describe('Provision addresses reported in the website legal-basis reference.'),
     source: z
       .object({
         kind: z
@@ -101,6 +118,17 @@ export const relationRowSchema = documentSummarySchema
   })
   .describe('Linked document and the source that established the relationship.');
 export type RelationRow = z.infer<typeof relationRowSchema>;
+
+function legalBasisProvisions(shortName: string): string[] {
+  const start = shortName.indexOf('§');
+  if (start < 0) return [];
+  const candidates = shortName.slice(start).split(/\s*(?:,|\bog\b)\s*(?=§)/iu);
+  return [
+    ...new Set(
+      candidates.filter((address) => parseProvisionAddress(address)?.kind === 'provision'),
+    ),
+  ];
+}
 
 function websiteRow(
   row: z.infer<typeof reference>,
@@ -120,11 +148,16 @@ function websiteRow(
     (row.retsinfoKlassifikationId == null
       ? undefined
       : classificationById(row.retsinfoKlassifikationId));
+  const shortName = row.shortName.trim();
+  const provisions =
+    header === decisionLegislationHeading || header === appliedRuleHeading
+      ? legalBasisProvisions(shortName)
+      : [];
   return {
     ...eli,
     relation,
     ...(celex && { celex }),
-    short_name: row.shortName,
+    short_name: shortName,
     current_text: !row.isHistorical,
     ...(row.title && { title: row.title }),
     ...(row.ressort && { ministry: row.ressort }),
@@ -139,6 +172,7 @@ function websiteRow(
     }),
     ...(classification && { classification }),
     ...(row.paragraph != null && { paragraph: row.paragraph }),
+    ...(provisions.length > 0 && { provisions }),
     source: {
       kind: 'website_references',
       group_header: header,
@@ -147,16 +181,21 @@ function websiteRow(
   };
 }
 
-/** Read core groups and, when requested, typed link groups. */
-export function websiteReferences(id: number, includeLinks: boolean, request: RequestContext) {
+/** Read core groups and optional typed links. Follow-up direction uses the verified ELI anchor. */
+export function websiteReferences(
+  id: number,
+  includeLinks: boolean,
+  request: RequestContext,
+  anchorType?: string,
+) {
   return readValidatedJson(
     `/api/document/${id}/references/${includeLinks ? 1 : 0}`,
     request,
-    (raw) => normalizeReferences(raw, id, includeLinks),
+    (raw) => normalizeReferences(raw, id, includeLinks, anchorType),
   );
 }
 
-function normalizeReferences(raw: unknown, id: number, includeLinks: boolean) {
+function normalizeReferences(raw: unknown, id: number, includeLinks: boolean, anchorType?: string) {
   const response = (includeLinks ? expandedPayload : descriptorPayload).safeParse(raw);
   if (!response.success || response.data.documentId !== id) throw invalidWebsite('references');
   const rows: RelationRow[] = [];
@@ -168,13 +207,13 @@ function normalizeReferences(raw: unknown, id: number, includeLinks: boolean) {
   for (const { type, ...item } of groups) {
     const implementation = type === 1 ? directiveHeading.exec(item.header)?.[1] : undefined;
     const euReference = type === 20 ? euDocumentHeading.exec(item.header)?.[1] : undefined;
-    const relation = implementation
-      ? 'shares_eu_implementation'
-      : euReference
-        ? 'shares_eu_reference'
-        : type === undefined
-          ? byHeader.get(item.header)
-          : byType.get(type);
+    let relation: GraphRelation | undefined;
+    if (implementation) relation = 'shares_eu_implementation';
+    else if (euReference) relation = 'shares_eu_reference';
+    else if (type !== undefined) relation = byType.get(type);
+    else if (item.header === followUpHeading && anchorType)
+      relation = followUpByAnchor.get(anchorType);
+    else relation = byHeader.get(item.header);
     if (!relation) {
       if (item.references.length) unknownGroups.push(item.header);
       continue;

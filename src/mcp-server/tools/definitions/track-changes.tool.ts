@@ -33,7 +33,15 @@ const filterFields = {
     .optional()
     .describe('ELI publication medium from dklaw_list_reference with topic media, such as lta.'),
   document_types: z
-    .array(z.string().trim().min(1).describe('ELI type code or full Danish type name.'))
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .describe(
+          'Result or routing code, exact Danish type name, or BEK for ordinary, amending and commencement orders.',
+        ),
+    )
     .min(1)
     .optional()
     .describe('Filter publications by document type. See dklaw_list_reference.'),
@@ -88,7 +96,9 @@ export const trackChangesTool = tool('dklaw_track_changes', {
         document_type_ids: z
           .array(z.int().positive())
           .optional()
-          .describe('Effective document type IDs when a publication classification is applied.'),
+          .describe(
+            'Effective document type IDs when publication types or a classification are supplied.',
+          ),
       })
       .describe('Effective date, mode and filters.'),
     coverage: coverageSchema,
@@ -196,7 +206,7 @@ export const trackChangesTool = tool('dklaw_track_changes', {
       applied_filters: {
         ...input,
         ministry: ministry?.name,
-        ...(input.classification !== undefined && { document_type_ids: typeIds }),
+        ...(typeIds !== undefined && { document_type_ids: typeIds }),
       },
       coverage: {
         source: 'website_search' as const,

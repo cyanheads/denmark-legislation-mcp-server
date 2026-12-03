@@ -27,11 +27,18 @@ function reference(eliPath: string, paragraph?: number, isHistorical = true) {
     shortName: 'LOV nr 91',
     documentTypeId: 20,
     isHistorical,
-    paragraph,
+    ...(paragraph !== undefined && { paragraph }),
   };
 }
 
-type Group = { header: string; references: (ReturnType<typeof reference> & { title?: string })[] };
+type Group = {
+  header: string;
+  references: (Omit<ReturnType<typeof reference>, 'documentTypeId' | 'paragraph'> & {
+    documentTypeId?: number;
+    paragraph?: number | null;
+    title?: string;
+  })[];
+};
 function references(
   referenceGroups: Group[] = [],
   documentLinkGroups: (
@@ -456,6 +463,156 @@ it('keeps partial coverage for malformed EU headings, unknown groups and missing
     'relation',
   );
 });
+
+it('keeps a follow-up group partial when the verified anchor cannot establish direction', async () => {
+  publisher({
+    [`${anchor}.json`]: eli(anchor, 'LBKH', {}, accession),
+    [`/api/document${anchor}`]: websiteDocument(accession),
+    [`${referencesUrl}/1`]: references([
+      { header: 'Opfølgning / Opfølgning til', references: [reference('/eli/fob/2019/0501')] },
+      { header: 'Senere ændringer til afgørelsen', references: [] },
+    ]),
+  });
+  expect(output(await runToolContract(getRelationsTool, { document: anchor }))).toMatchObject({
+    total: 0,
+    relations: [],
+    coverage: {
+      completeness: 'partial',
+      notes: ['Unrecognized Retsinformation reference group: Opfølgning / Opfølgning til'],
+    },
+  });
+});
+
+it('retains website decision bases, later amendments and distinct provision addresses', async () => {
+  const decision = '/eli/retsinfo/2014/9571';
+  const basis = '/eli/lta/2014/433';
+  const otherBasis = '/eli/lta/2020/145';
+  const addressed = {
+    ...reference(basis, 24),
+    shortName: 'LBK nr 433 af 22/04/2014 § 19 og § 24 ',
+  };
+  publisher({
+    [`${decision}.json`]: eli(
+      decision,
+      'KEN',
+      { based_on: [basis, otherBasis], commences: [basis] },
+      accession,
+    ),
+    [`/api/document${decision}`]: websiteDocument(accession),
+    [`${referencesUrl}/1`]: references([
+      { header: 'Senere ændringer til afgørelsen', references: [reference(pending)] },
+      {
+        header: 'Lovgivning, afgørelsen vedrører',
+        references: [
+          addressed,
+          addressed,
+          { ...addressed, shortName: 'LBK nr 433 af 22/04/2014 § 20 og § 24' },
+          { ...reference(otherBasis), shortName: 'LBK nr 145 af 24/02/2020 ' },
+        ],
+      },
+    ]),
+    [`${basis}.json`]: eli(basis, 'LBKH'),
+    [`${otherBasis}.json`]: eli(otherBasis, 'LBKH'),
+  });
+  const first = getRelationsTool.output.parse(
+    output(await runToolContract(getRelationsTool, { document: decision, limit: 2 })),
+  );
+  expect(first).toMatchObject({
+    total: 5,
+    next_offset: 2,
+    coverage: { completeness: 'exact', source: 'website_references_and_eli', notes: [] },
+    relations: [
+      { relation: 'changed_by', eli_path: pending, source: { kind: 'website_references' } },
+      {
+        relation: 'based_on',
+        eli_path: basis,
+        paragraph: 24,
+        provisions: ['§ 19', '§ 24'],
+        short_name: 'LBK nr 433 af 22/04/2014 § 19 og § 24',
+        source: { kind: 'website_references' },
+      },
+    ],
+  });
+  const rest = getRelationsTool.output.parse(
+    output(await runToolContract(getRelationsTool, { document: decision, offset: 2 })),
+  );
+  expect(rest).toMatchObject({
+    total: 5,
+    next_offset: null,
+    relations: [
+      { relation: 'based_on', eli_path: basis, paragraph: 24, provisions: ['§ 20', '§ 24'] },
+      { relation: 'based_on', eli_path: otherBasis, short_name: 'LBK nr 145 af 24/02/2020' },
+      { relation: 'commences', eli_path: basis, source: { kind: 'eli_json_ld' } },
+    ],
+  });
+  expect(rest.relations?.slice(1).map((row) => Object.hasOwn(row, 'provisions'))).toEqual([
+    false,
+    false,
+  ]);
+});
+
+const statement = '/eli/fob/2019/5';
+const followUp = '/eli/fob/2019/0501';
+const appliedRule = '/eli/lta/2013/349';
+
+it.each([
+  [statement, 'FOUH', followUp, 'FOUC', 'followed_up_by'],
+  [followUp, 'FOUC', statement, 'FOUH', 'follows_up'],
+] as const)(
+  'maps a type-less follow-up target from the verified %s anchor',
+  async (doc, code, related, relatedCode, relation) => {
+    const calls = publisher({
+      [`${doc}.json`]: eli(doc, code, {}, accession),
+      [`/api/document${doc}`]: websiteDocument(accession),
+      [`${referencesUrl}/1`]: references([
+        {
+          header: 'Opfølgning / Opfølgning til',
+          references: [{ id: 212531, eliPath: related, shortName: 'FOU ', isHistorical: true }],
+        },
+        ...(code === 'FOUH'
+          ? [
+              {
+                header: 'Anvendt retsforskrift',
+                references: [
+                  {
+                    id: 123,
+                    eliPath: appliedRule,
+                    shortName: 'LBK nr 349 af 22/03/2013 § 19 stk. 1',
+                    paragraph: null,
+                    isHistorical: true,
+                  },
+                ],
+              },
+            ]
+          : []),
+      ]),
+      [`${related}.json`]: eli(related, relatedCode),
+      [`${appliedRule}.json`]: eli(appliedRule, 'LBKH'),
+    });
+    const same = { document: doc, relation };
+    expect(output(await runToolContract(getRelationsTool, { ...same, offset: 1 }))).toMatchObject({
+      total: 1,
+      next_offset: null,
+      relations: [],
+    });
+    expect(calls.some(({ pathname }) => pathname === `${related}.json`)).toBe(false);
+    expect(output(await runToolContract(getRelationsTool, { ...same, limit: 105 }))).toMatchObject({
+      total: 1,
+      limit: 100,
+      next_offset: null,
+      coverage: { completeness: 'exact', notes: [] },
+      relations: [{ eli_path: related, relation, type: { code: relatedCode }, short_name: 'FOU' }],
+    });
+    if (code === 'FOUH') {
+      expect(
+        output(await runToolContract(getRelationsTool, { document: doc, relation: 'based_on' })),
+      ).toMatchObject({
+        total: 1,
+        relations: [{ eli_path: appliedRule, provisions: ['§ 19 stk. 1'] }],
+      });
+    }
+  },
+);
 
 it('maps act decisions, EU document peers and the website commencement order', async () => {
   const doc = '/eli/lta/2025/1765';

@@ -16,11 +16,13 @@ import {
   type Eli,
   eliSchema,
 } from './document-summary.js';
-import { type Identifier, parseIdentifier } from './identifier.js';
+import { type Identifier, isRoutedIdentifier, parseIdentifier } from './identifier.js';
 import { type EliMetadata, metadata } from './metadata.js';
 
 const notFoundGuidance =
   'Try Danish terms or an exact popular title in dklaw_search_documents, or check identifier forms in dklaw_list_reference.';
+const titleNotFoundGuidance =
+  'Search with query and Danish terms in dklaw_search_documents, or check identifier forms in dklaw_list_reference.';
 const invalidGuidance =
   'Use dklaw_list_reference with topic identifiers to check the accepted forms.';
 const popularTitleGuidance =
@@ -88,6 +90,7 @@ async function anchor(
   request: RequestContext,
   load = metadata,
 ): Promise<ResolvedAnchor> {
+  request.signal.throwIfAborted();
   let key: string;
   let websiteDocument: DocumentSummary | undefined;
   if (identifier.kind === 'title') {
@@ -102,7 +105,7 @@ async function anchor(
       ? await search(new URLSearchParams({ pttl: identifier.title }), 0, 25, request)
       : current;
     if (result.total === 0)
-      return { found: false, reason: 'not_found', guidance: historicalTitleGuidance };
+      return { found: false, reason: 'not_found', guidance: titleNotFoundGuidance };
     if (result.total > 1) {
       return {
         found: false,
@@ -117,6 +120,8 @@ async function anchor(
     websiteDocument = documentSummarySchema.parse(hit);
     key = hit.eli_path;
   } else {
+    if (!isRoutedIdentifier(identifier))
+      return { found: false, reason: 'not_found', guidance: notFoundGuidance };
     key = identifier.path;
   }
   const graph = await load(key, request);

@@ -83,7 +83,7 @@ export async function getDocumentRelations(
   const { metadata } = resolved;
   const website = await available(async () => {
     const id = await internalId(metadata, request, cachedXmlId(resolved.document.eli_path));
-    return websiteReferences(id, true, request);
+    return websiteReferences(id, true, request, metadata.document.type?.code);
   }, request);
   const coverage: GraphCoverage = {
     source: website ? 'website_references' : 'eli_json_ld',
@@ -107,7 +107,14 @@ export async function getDocumentRelations(
   ]);
   const typed = new Set<string>();
   for (const row of sourceRows) {
-    const { relation, celex: _celex, paragraph: _, source: _source, ...document } = row;
+    const {
+      relation,
+      celex: _celex,
+      paragraph: _paragraph,
+      provisions: _provisions,
+      source: _source,
+      ...document
+    } = row;
     if (!byTarget.has(row.eli_path)) byTarget.set(row.eli_path, document);
     if (typedRelationSet.has(relation)) typed.add(row.eli_path);
   }
@@ -172,7 +179,9 @@ export async function getDocumentRelations(
           continue;
         }
       }
-      const key = JSON.stringify([row.eli_path, euMembership ? row.celex : row.paragraph]);
+      const key = JSON.stringify(
+        euMembership ? [row.eli_path, row.celex] : [row.eli_path, row.paragraph, row.provisions],
+      );
       if (fingerprints.has(key)) continue;
       fingerprints.add(key);
       all.push(row);

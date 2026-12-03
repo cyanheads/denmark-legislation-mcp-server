@@ -104,7 +104,8 @@ function ids(node: Node, name: string): string[] | undefined {
 
 function sourceDate(node: Node, name: string): string | undefined {
   const value = values(node, name)?.[0];
-  if (value === undefined) return undefined;
+  if (value === undefined || (name === 'date_document' && value === '01-01-0001 00:00:00'))
+    return undefined;
   const date = parseDanishDate(value, 'eli');
   if (!date) throw malformed();
   return date;

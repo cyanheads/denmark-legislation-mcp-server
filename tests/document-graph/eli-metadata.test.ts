@@ -4,6 +4,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it } from 'vitest';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
 import { getRelationsTool } from '@/mcp-server/tools/definitions/get-relations.tool.js';
+import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { expectFailure, origin } from '../discovery/http-fixture.js';
 import { eli, lexDania, output, publisher, websiteDocument } from './publisher-fixture.js';
@@ -77,6 +78,80 @@ it('deduplicates alternate encodings, exposes the order and reconciles an XML ac
 
 it('rejects a relation node whose target is outside the publisher ELI namespace', async () => {
   publisher({ [`${act}.json`]: commencementRecord('https://example.com/eli/lta/2026/990') });
+  expectFailure(
+    await runToolContract(getDocumentTool, { document: act }),
+    JsonRpcErrorCode.ServiceUnavailable,
+    'source_unavailable',
+    'Retry the same tool later',
+  );
+});
+
+it.each([
+  ['01-01-0001 00:00:00', undefined],
+  ['01-01-2019 00:00:00', '2019-01-01'],
+])('projects the ELI signing date %s consistently', async (rawDate, signedOn) => {
+  const followUp = '/eli/fob/2019/0501';
+  const folio = 'O20190050171';
+  publisher({
+    [`${followUp}.json`]: Response.json([
+      {
+        '@id': origin + followUp,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}id_local`]: [{ '@value': folio }],
+        [`${ontology}type_document`]: [{ '@id': `${ontology}FOUC` }],
+        [`${ontology}date_document`]: [{ '@value': rawDate }],
+        [`${ontology}date_publication`]: [{ '@value': '17-01-2020 02:00:33' }],
+      },
+    ]),
+    [`${followUp}/xml`]: lexDania(folio, body),
+    [`/api/document${followUp}`]: websiteDocument(folio),
+    '/api/document/241483/references/1': new Response(null, { status: 404 }),
+  });
+  const document = getDocumentTool.output.parse(
+    output(await runToolContract(getDocumentTool, { document: followUp })),
+  ).document;
+  const citation = lookupCitationTool.output.parse(
+    output(await runToolContract(lookupCitationTool, { citations: [followUp] })),
+  ).results[0];
+  const relations = getRelationsTool.output.parse(
+    output(await runToolContract(getRelationsTool, { document: followUp })),
+  ).document;
+  for (const result of [document, citation?.found ? citation.document : undefined, relations]) {
+    expect(result).toMatchObject({ eli_path: followUp, published_on: '2020-01-17' });
+    expect(result?.signed_on).toBe(signedOn);
+  }
+});
+
+it('uses the XML signing date when the ELI signing date is a placeholder', async () => {
+  publisher({
+    [`${act}.json`]: Response.json([
+      {
+        '@id': origin + act,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}id_local`]: [{ '@value': actAccession }],
+        [`${ontology}date_document`]: [{ '@value': '01-01-0001 00:00:00' }],
+      },
+    ]),
+    [`${act}/xml`]: new Response(
+      `<Dokument SchemaLocation="LexDania.xsd"><Meta><AccessionNumber>${actAccession}</AccessionNumber><DiesSigni>2025-12-30</DiesSigni></Meta>${body}</Dokument>`,
+      { headers: { 'content-type': 'application/xml' } },
+    ),
+  });
+  expect(output(await runToolContract(getDocumentTool, { document: act }))).toMatchObject({
+    document: { signed_on: '2025-12-30' },
+  });
+});
+
+it('keeps malformed signing dates distinct from the source placeholder', async () => {
+  publisher({
+    [`${act}.json`]: Response.json([
+      {
+        '@id': origin + act,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}date_document`]: [{ '@value': '31-02-2025 00:00:00' }],
+      },
+    ]),
+  });
   expectFailure(
     await runToolContract(getDocumentTool, { document: act }),
     JsonRpcErrorCode.ServiceUnavailable,

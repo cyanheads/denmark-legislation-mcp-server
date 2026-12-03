@@ -36,7 +36,7 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'canonical_eli',
     grammar:
-      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. Positive fob numbers can include leading zeroes. Use /eli/ft/{accession} for Folketing documents. The full HTTPS URL and recognized format suffixes are accepted.',
+      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. Positive fob numbers can include leading zeroes. Use /eli/ft/{accession} for Folketing documents. Full links and links without a scheme on retsinformation.dk or www.retsinformation.dk accept recognized format suffixes.',
     examples: [
       '/eli/lta/2024/289',
       'https://www.retsinformation.dk/eli/lta/2024/289',
@@ -60,7 +60,7 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'danish_citation',
     grammar:
-      'Send a type, number, and signing date. Supported types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, and and or anordning. The date can use a Danish month name, DD/MM/YYYY, or D.M.YYYY. Add a terminal § address to retrieve a reusable provision address.',
+      'Send a type, number, and signing date. Supported types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, and and or anordning. Use a Danish month name, D/M/YYYY, D.M.YYYY, or YYYY-MM-DD. With slashes or dots, either day or month can have a leading zero. Add a terminal § address to retrieve a reusable provision address.',
     examples: [
       'lov nr. 502 af 23. maj 2018',
       'LBK nr 289 af 08/03/2024',

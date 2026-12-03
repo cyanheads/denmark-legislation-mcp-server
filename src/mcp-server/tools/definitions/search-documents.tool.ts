@@ -77,7 +77,9 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
         z
           .string()
           .trim()
-          .describe('Exact type name or code from dklaw_list_reference with topic document_types.'),
+          .describe(
+            'Exact Danish name or row/routing code from dklaw_list_reference with topic document_types, or BEK for the executive-order family.',
+          ),
       )
       .min(1)
       .optional()
@@ -279,7 +281,9 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       );
     } else if (result.total === 0) {
       notices.push(
-        'Search with Danish terms or try an exact popular title in dklaw_search_documents.',
+        popularTitle
+          ? 'Use query with Danish terms in place of popular_title in dklaw_search_documents.'
+          : 'Search with Danish terms or try an exact popular title in dklaw_search_documents.',
       );
       if (status === 'current' || documentTypeIds !== undefined) {
         notices.push(

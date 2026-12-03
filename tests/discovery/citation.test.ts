@@ -2,7 +2,10 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
+import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
+import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
 import {
@@ -282,7 +285,8 @@ it('uses historical exact-title results only after zero current matches', async 
   const result = await runToolContract(lookupCitationTool, {
     citations: ['Persondataloven', 'Aktieselskabsloven', 'Ukendtloven', 'Persondataloven § 6'],
   });
-  expect(output(result)).toMatchObject({
+  const structured = output(result);
+  expect(structured).toMatchObject({
     results: [
       { found: true, document: { eli_path: historical, current_text: false } },
       {
@@ -292,13 +296,147 @@ it('uses historical exact-title results only after zero current matches', async 
         candidates: Array.from({ length: 5 }, () => ({ current_text: false })),
         guidance: expect.stringContaining('status: "all"'),
       },
-      { found: false, reason: 'not_found', guidance: expect.stringContaining('status: "all"') },
+      {
+        found: false,
+        reason: 'not_found',
+        guidance: expect.stringMatching(/query.*dklaw_search_documents.*dklaw_list_reference/u),
+      },
       { found: true, provision: '§ 6', document: { eli_path: historical } },
     ],
   });
   expect(calls.filter((url) => url.pathname === '/api/documentsearch')).toHaveLength(6);
   expect(calls.filter((url) => url.pathname === `${historical}.json`)).toHaveLength(1);
+  expect(structured).toMatchObject({
+    results: expect.arrayContaining([
+      {
+        citation: 'Ukendtloven',
+        found: false,
+        reason: 'not_found',
+        guidance: expect.not.stringMatching(/exact popular title|status: "all"/u),
+      },
+    ]),
+  });
   expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+});
+
+it('offers full-text search after an exact popular-title search misses', async () => {
+  const calls = stubHttp((url) => searchResponse([], 0, Number(url.searchParams.get('ps'))));
+  const result = await runToolContract(searchDocumentsTool, {
+    popular_title: 'Ukendtloven',
+    status: 'all',
+  });
+  const wire = rendered(result).join('\n');
+  expect(result.structuredContent).toMatchObject({
+    documents: [],
+    total: 0,
+    notices: [expect.stringMatching(/query.*Danish/u)],
+  });
+  expect(wire).toMatch(/query.*Danish/u);
+  expect(wire).not.toContain('try an exact popular title');
+  expect(calls.map((url) => url.searchParams.get('pttl'))).toEqual(['Ukendtloven']);
+});
+
+it('normalizes new citation spellings before verifying the published identity', async () => {
+  const path = '/eli/lta/2018/502';
+  const alias = '/eli/regel/lov/2018/05/23/502';
+  const wrongNumber = '/eli/regel/lov/2018/05/23/503';
+  const calls = stubHttp((url) => {
+    if (url.pathname === `${path}.json`) return eli(path, 'LOVH');
+    expect([`${alias}.json`, `${wrongNumber}.json`]).toContain(url.pathname);
+    return Response.json([
+      {
+        '@id': origin + path,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}type_document`]: [
+          { '@id': `${origin}/eli/resource/authority/type_document#LOVH` },
+        ],
+        [`${ontology}date_document`]: [{ '@value': '23-05-2018 00:00:00' }],
+        [`${ontology}number`]: [{ '@value': '502' }],
+      },
+    ]);
+  });
+  const accepted = [
+    'lov nr. 502 af 23/5/2018 § 4 a, stk. 2',
+    'lov nr. 502 af 23/05/2018',
+    'lov nr. 502 af 2018-05-23',
+    'retsinformation.dk/eli/lta/2018/502',
+    'WWW.RETSINFORMATION.DK/eli/lta/2018/502/dan/xml',
+  ];
+  const rejected = [
+    'lov nr. 502 af 2018-05-3',
+    'lov nr. 502 af 29/2/2018',
+    'lov nr. 502 af 23/5.2018',
+    'retsinformation.dk.example.org/eli/lta/2018/502',
+    'elsewhere.dk/eli/lta/2018/502',
+    'www.retsinformation.dk:443/eli/lta/2018/502',
+    'www.retsinformation.dk@elsewhere.dk/eli/lta/2018/502',
+    'www.retsinformation.dk/eli/lta/2018/502?format=xml',
+    'www.retsinformation.dk/eli/lta/2018/502#P1',
+  ];
+  const badAlias = 'lov nr. 503 af 2018-05-23';
+  const result = await runToolContract(lookupCitationTool, {
+    citations: [...accepted, ...rejected, badAlias],
+  });
+  expect(output(result)).toMatchObject({
+    results: [
+      ...accepted.map((citation, index) => ({
+        citation,
+        found: true,
+        document: { eli_path: path },
+        ...(index === 0 && { provision: '§ 4 a, stk. 2' }),
+      })),
+      ...rejected.map((citation) => ({
+        citation,
+        found: false,
+        reason: 'invalid_identifier',
+        guidance: expect.stringContaining('identifiers'),
+      })),
+      { citation: badAlias, found: false, reason: 'not_found' },
+    ],
+  });
+  expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
+    [alias, path, wrongNumber].map((value) => `${value}.json`).sort(),
+  );
+  const reference = await runToolContract(listReferenceTool, { topic: 'identifiers' });
+  expect(reference.structuredContent).toMatchObject({
+    entries: expect.arrayContaining([
+      expect.objectContaining({
+        form: 'canonical_eli',
+        grammar: expect.stringContaining('scheme'),
+      }),
+      expect.objectContaining({
+        form: 'danish_citation',
+        grammar: expect.stringContaining('YYYY-MM-DD'),
+      }),
+    ]),
+  });
+  expect(rendered(reference).join('\n')).toContain('YYYY-MM-DD');
+});
+
+it('returns out-of-range ELI misses without requesting the publisher shell', async () => {
+  vi.useFakeTimers();
+  const future = '/eli/lta/2205/289';
+  const citations = [
+    future,
+    '/eli/lta/0001/289',
+    '/eli/lta/1000/289',
+    '/eli/lta/1599/289',
+    '/eli/fob/2200/0501',
+    '/eli/regel/lov/2205/01/01/289',
+  ];
+  const calls = stubHttp(
+    () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }),
+  );
+  const documents = runToolContract(getDocumentTool, { document: future });
+  const lookups = runToolContract(lookupCitationTool, { citations });
+  await vi.advanceTimersByTimeAsync(4000);
+  const document = await documents;
+  expect(document.structuredContent).toMatchObject({ found: false, reason: 'not_found' });
+  expect(rendered(document).join('\n')).toContain('not_found');
+  expect(output(await lookups)).toMatchObject({
+    results: citations.map((citation) => ({ citation, found: false, reason: 'not_found' })),
+  });
+  expect(calls).toEqual([]);
 });
 
 it('resolves an act with mixed JSON-LD commencement references', async () => {
@@ -540,6 +678,40 @@ it('reports a successful null metadata body as malformed, not an authoritative 4
     results: [{ found: false, reason: 'source_unavailable', retryable: false }],
   });
   expect(calls).toHaveLength(1);
+});
+
+it('still reads routed boundary years and accession paths, and retries unexpected HTML', async () => {
+  vi.useFakeTimers();
+  const first = '/eli/lta/1600/1';
+  const last = '/eli/lta/2199/1';
+  const future = '/eli/lta/2028/289';
+  const accession = '/eli/accn/A22050028905';
+  const parliament = '/eli/ft/220512L00289';
+  const html = '/eli/lta/2024/889';
+  const calls = stubHttp((url) => {
+    if (url.pathname === `${first}.json`) return eli(first, 'LOVH');
+    if (url.pathname === `${last}.json`) return eli(last, 'LOVH');
+    if (url.pathname === `${html}.json`)
+      return new Response('<html></html>', { headers: { 'content-type': 'text/html' } });
+    return new Response(null, { status: 404 });
+  });
+  const pending = runToolContract(lookupCitationTool, {
+    citations: [first, last, future, accession, parliament, html],
+  });
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(output(await pending)).toMatchObject({
+    results: [
+      { citation: first, found: true, document: { eli_path: first } },
+      { citation: last, found: true, document: { eli_path: last } },
+      { citation: future, found: false, reason: 'not_found' },
+      { citation: accession, found: false, reason: 'not_found' },
+      { citation: parliament, found: false, reason: 'not_found' },
+      { citation: html, found: false, reason: 'source_unavailable', retryable: true },
+    ],
+  });
+  expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
+    [first, last, future, accession, parliament, html, html].map((path) => `${path}.json`).sort(),
+  );
 });
 
 it('returns the first 25 citations and preserves the exact remaining inputs', async () => {

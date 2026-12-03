@@ -45,10 +45,10 @@ export function parseDanishDate(
 
 /** Parses the signing date forms accepted in human-readable citations. */
 export function parseCitationDate(value: string): string | null {
-  const searchDate = parseDanishDate(value, 'search');
-  if (searchDate) return searchDate;
-  const dotted = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
-  if (dotted?.[1] && dotted[2] && dotted[3]) return calendarDate(dotted[3], dotted[2], dotted[1]);
+  if (isoDate.safeParse(value).success) return value;
+  const numeric = /^(\d{1,2})([./])(\d{1,2})\2(\d{4})$/.exec(value);
+  if (numeric?.[1] && numeric[3] && numeric[4])
+    return calendarDate(numeric[4], numeric[3], numeric[1]);
   const written = /^(\d{1,2})\.?\s+([a-z]+)\s+(\d{4})$/i.exec(value);
   if (!written?.[1] || !written[2] || !written[3]) return null;
   const month = months.indexOf(written[2].toLowerCase()) + 1;

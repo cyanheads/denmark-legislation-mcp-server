@@ -13,7 +13,7 @@ export type Classification = z.infer<typeof classificationSchema>;
 /** A searchable type from the website classification list, joined to the ELI routing table. */
 export const documentTypeReferenceSchema = z.object({
   id: z.int().positive().describe('Numeric website search type ID.'),
-  code: z.string().optional().describe('Exact ELI document type code, when published.'),
+  code: z.string().optional().describe('Website routing code, when published.'),
   name: z.string().describe('Danish type name.'),
   english_gloss: z.string().describe('English gloss of the Danish type name.'),
   classification: classificationSchema.describe('Public classification containing this type.'),
@@ -125,6 +125,11 @@ const typesByClassification: Record<Classification, readonly TypeRow[]> = {
   ],
 };
 
+function resultCodeAlias(code: string | undefined): string[] {
+  // ELI result rows spell the routing table's æ as C.
+  return code?.includes('æ') ? [code.replaceAll('æ', 'c').toUpperCase()] : [];
+}
+
 /** Offline vocabulary in website classification order. */
 export const documentTypes: readonly DocumentTypeReference[] = classificationSchema.options.flatMap(
   (classification) =>
@@ -134,14 +139,20 @@ export const documentTypes: readonly DocumentTypeReference[] = classificationSch
       name,
       english_gloss: englishGloss,
       classification,
-      aliases: [...aliases],
+      aliases: [...aliases, ...resultCodeAlias(code)],
     })),
 );
 
 const byId = new Map(documentTypes.map((entry) => [entry.id, entry]));
-const byCode = new Map(
-  documentTypes.flatMap((entry) => (entry.code ? [[entry.code, entry] as const] : [])),
-);
+const byCode = new Map<string, DocumentTypeReference>();
+for (const entry of documentTypes) {
+  if (!entry.code) continue;
+  byCode.set(entry.code, entry);
+  for (const alias of resultCodeAlias(entry.code)) byCode.set(alias.toLowerCase(), entry);
+}
+const orderTypeIds = documentTypes
+  .filter((entry) => entry.code?.startsWith('bek'))
+  .map((entry) => entry.id);
 const classifications = new Map<number, Classification>([
   [10, 'rules'],
   [20, 'decisions'],
@@ -206,7 +217,9 @@ export function resolveTypeFilters(
   types?: readonly string[],
   classification?: Classification,
 ): number[] | undefined {
-  const ids = types?.map(resolveType);
+  const ids = types?.flatMap((value) =>
+    normalizeName(value) === 'bek' ? orderTypeIds : resolveType(value),
+  );
   if (classification === undefined) return ids && [...new Set(ids)];
   if (ids === undefined) {
     return typesByClassification[classification].map(([id]) => id);

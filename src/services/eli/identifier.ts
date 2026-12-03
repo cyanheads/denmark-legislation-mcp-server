@@ -51,7 +51,7 @@ export function parseAccession(input: string): string | null {
 
 function parsePath(input: string): string | null {
   if (input.startsWith('/')) return input;
-  return /^https?:\/\/(?:www\.)?retsinformation\.dk(\/eli\/.+)$/i.exec(input)?.[1] ?? null;
+  return /^(?:https?:\/\/)?(?:www\.)?retsinformation\.dk(\/eli\/.+)$/i.exec(input)?.[1] ?? null;
 }
 
 function isComplete(path: string, prefix: string): boolean {
@@ -85,6 +85,16 @@ function datedIdentifier(family: Family, date: string, number: string): Identifi
     number,
     typeCodes: families[family],
   };
+}
+
+/** Retsinformation routes years 1600–2199 to year-bearing ELI metadata endpoints. */
+export function isRoutedIdentifier(identifier: Exclude<Identifier, { kind: 'title' }>): boolean {
+  if (identifier.kind === 'accession') return true;
+  if (identifier.kind === 'canonical' && identifier.path.startsWith('/eli/ft/')) return true;
+  const year = Number(
+    identifier.kind === 'dated' ? identifier.date.slice(0, 4) : identifier.path.split('/')[3],
+  );
+  return year >= 1600 && year <= 2199;
 }
 
 /** Parses a supported explicit identifier or exact popular title; malformed explicit input returns null. */
@@ -135,7 +145,7 @@ export function parseIdentifier(input: string): Identifier | null {
   }
   if (
     !value ||
-    /§|:\/\/|^(?:www\.|retsinformation\.dk\b|eli\/|[a-z][a-z0-9+.-]*:|[a-z]\d{8,}|\d{5}[a-z0-9][a-z]\d|\d+(?=\s*\/))|\bnr\.?\s*\d+\s+af\b/iu.test(
+    /§|:\/\/|^(?:www\.|retsinformation\.dk\b|eli\/|[^\s/]+\/eli\/|[a-z][a-z0-9+.-]*:|[a-z]\d{8,}|\d{5}[a-z0-9][a-z]\d|\d+(?=\s*\/))|\bnr\.?\s*\d+\s+af\b/iu.test(
       value,
     )
   )

@@ -49,6 +49,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_search_documents` <sub>tool</sub>
 
 - Optional filters `query` (Danish terms), `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
+- Copy a result row’s type code into `document_types`, or use a routing code or exact Danish name. `BEK` includes ordinary, amending and commencement orders. `Lov` selects ordinary acts. Publication tracking accepts the same filters.
 - Spaces between terms match any term. Use `AND` to narrow a search, or look up `search_syntax` for the other supported operators.
 - Zero-based `page` continued via `next_page`, up to 100 rows per page (default 25). Retsinformation pages through only the first 10,000 matches, so narrow broad queries with filters or dates
 - Rows carry canonical ELI links. `total` counts all matches, including those beyond the window. The last reachable page sets `next_page` to `null` and explains how to narrow a truncated search.
@@ -79,7 +80,8 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 ### `dklaw_get_relations` <sub>tool</sub>
 
-- `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, `publication_exemption_reference`, or `shares_eu_reference`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
+- `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, `publication_exemption_reference`, `shares_eu_reference`, `follows_up` or `followed_up_by`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
+- A decision or Ombudsman record’s `based_on` row includes `provisions` when the publisher identifies the §§ it concerns. Follow `followed_up_by` from an Ombudsman opinion to its follow-up, or `follows_up` to return to the opinion.
 - `status` `current` (default) keeps only current subordinate rules and `basis_for` links; `all` adds historical and unclassified ones. Rows carry `relation`, the amending `paragraph` where reported, and their `source`; `coverage.completeness` turns `partial` when a typed group can't be established, with `relation: "basis_for"` as the fallback
 
 ---
