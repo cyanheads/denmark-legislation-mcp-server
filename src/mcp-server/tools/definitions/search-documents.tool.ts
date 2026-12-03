@@ -6,12 +6,12 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import { parseIdentifier } from '../../../services/eli/identifier.js';
+import { parseCitation } from '../../../services/eli/resolve.js';
 import {
   classificationSchema,
   resolveTypeFilters,
 } from '../../../services/reference/document-types.js';
-import { resolveMinistry } from '../../../services/reference/ministries.js';
+import { ministryFilterSchema, resolveMinistry } from '../../../services/reference/ministries.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 import {
   maxSearchPageSize,
@@ -65,7 +65,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       .trim()
       .optional()
       .describe(
-        'Danish terms for the Retsinformation full-text index. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
+        'Danish full-text terms. Space-separated terms match any term by default. Use AND to require both terms, for example persondata AND behandling. See dklaw_list_reference with topic search_syntax. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
       ),
     popular_title: z
       .string()
@@ -85,20 +85,9 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     classification: z
       .preprocess((value) => (value === '' ? undefined : value), classificationSchema.optional())
       .describe('Filter to one document category. Intersects with document_types.'),
-    ministry: z
-      .union([
-        z
-          .string()
-          .trim()
-          .describe(
-            'Exact Danish ministry name or numeric ID from dklaw_list_reference with topic ministries.',
-          ),
-        z
-          .int()
-          .describe('Numeric website ministry ID from dklaw_list_reference with topic ministries.'),
-      ])
-      .optional()
-      .describe('Limit results to one ministry or authority.'),
+    ministry: ministryFilterSchema.describe(
+      'Limit results to one ministry or authority from dklaw_list_reference with topic ministries.',
+    ),
     celex: z
       .string()
       .trim()
@@ -170,8 +159,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       reason: 'invalid_filter',
       code: JsonRpcErrorCode.ValidationError,
       when: 'The search term contains unsupported punctuation, a filter is unknown, malformed or reversed, or the page starts beyond the result window.',
-      recovery:
-        'Use dklaw_list_reference to check the accepted vocabulary. For a search beyond 10,000 matches, narrow the filters and restart at page 0.',
+      recovery: 'Correct the filter identified in the error and repeat the search.',
       retryable: false,
     },
     {
@@ -202,7 +190,12 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     if (page * limit >= searchWindowSize) {
       throw ctx.fail(
         'invalid_filter',
-        'The requested page starts outside the first 10,000 matches. Narrow the year, document type, ministry, or published_from and restart at page 0.',
+        'The requested page starts outside the first 10,000 matches.',
+        {
+          recovery: {
+            hint: 'For a search beyond 10,000 matches, narrow the year, document type, ministry, or published_from and restart at page 0.',
+          },
+        },
       );
     }
 
@@ -210,22 +203,35 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       throw ctx.fail(
         'invalid_filter',
         'The search query contains punctuation Retsinformation does not support.',
+        {
+          recovery: {
+            hint: 'Remove unsupported punctuation and check the search_syntax topic in dklaw_list_reference.',
+          },
+        },
       );
     }
     if (input.celex && (!celex || !celexPattern.test(celex))) {
-      throw ctx.fail('invalid_filter', 'Supply an EU document identifier such as 32016R0679.');
+      throw ctx.fail('invalid_filter', 'The CELEX identifier is malformed.', {
+        recovery: { hint: 'Supply a CELEX identifier such as 32016R0679.' },
+      });
     }
     if (
       (yearFrom !== undefined && (yearFrom < 1000 || yearFrom > 9999)) ||
       (yearTo !== undefined && (yearTo < 1000 || yearTo > 9999))
     ) {
-      throw ctx.fail('invalid_filter', 'Signing or session years must be four-digit integers.');
+      throw ctx.fail('invalid_filter', 'A signing or session year is out of range.', {
+        recovery: { hint: 'Use four-digit integers for year_from and year_to.' },
+      });
     }
     if (yearFrom !== undefined && yearTo !== undefined && yearFrom > yearTo) {
-      throw ctx.fail('invalid_filter', 'year_from must be no later than year_to.');
+      throw ctx.fail('invalid_filter', 'The signing or session year range is reversed.', {
+        recovery: { hint: 'Set year_from to a year no later than year_to.' },
+      });
     }
     if (publishedFrom && !isoDateSchema.safeParse(publishedFrom).success) {
-      throw ctx.fail('invalid_filter', 'published_from must be a valid YYYY-MM-DD calendar date.');
+      throw ctx.fail('invalid_filter', 'The publication date is malformed.', {
+        recovery: { hint: 'Set published_from to a valid YYYY-MM-DD calendar date.' },
+      });
     }
 
     const documentTypeIds = resolveTypeFilters(input.document_types, classification);
@@ -280,12 +286,10 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
           'Try status all or relax the document type filters in dklaw_search_documents.',
         );
       }
-      if (
-        query &&
-        (parseIdentifier(query)?.kind === 'dated' || /\bnr\.?\s*\d+\s+af\b|§/iu.test(query))
-      ) {
-        notices.push('Resolve the citation directly with dklaw_lookup_citation.');
-      }
+    }
+    const citation = query ? parseCitation(query).identifier : null;
+    if (citation && citation.kind !== 'title') {
+      notices.push('Resolve the citation directly with dklaw_lookup_citation.');
     }
     const atWindowEnd = (page + 1) * limit >= searchWindowSize;
     if (atWindowEnd && result.total > searchWindowSize) {

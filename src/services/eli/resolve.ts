@@ -25,6 +25,8 @@ const invalidGuidance =
   'Use dklaw_list_reference with topic identifiers to check the accepted forms.';
 const popularTitleGuidance =
   'Use dklaw_search_documents with popular_title to see matches and choose a canonical ELI.';
+const historicalTitleGuidance =
+  'Use dklaw_search_documents with popular_title and status: "all" to see historical matches and choose a canonical ELI.';
 const ambiguityGuidance =
   'Choose a canonical ELI from the candidates and use it as the document identifier.';
 
@@ -89,19 +91,23 @@ async function anchor(
   let key: string;
   let websiteDocument: DocumentSummary | undefined;
   if (identifier.kind === 'title') {
-    const result = await search(
+    const current = await search(
       new URLSearchParams({ pttl: identifier.title, h: 'false' }),
       0,
       25,
       request,
     );
+    const includeHistorical = current.total === 0;
+    const result = includeHistorical
+      ? await search(new URLSearchParams({ pttl: identifier.title }), 0, 25, request)
+      : current;
     if (result.total === 0)
-      return { found: false, reason: 'not_found', guidance: notFoundGuidance };
+      return { found: false, reason: 'not_found', guidance: historicalTitleGuidance };
     if (result.total > 1) {
       return {
         found: false,
         reason: 'ambiguous',
-        guidance: popularTitleGuidance,
+        guidance: includeHistorical ? historicalTitleGuidance : popularTitleGuidance,
         candidates: result.documents.map((document) => documentSummarySchema.parse(document)),
         candidate_total: result.total,
       };
@@ -152,15 +158,20 @@ async function consolidation(
           throw sourceUnavailable(
             'Retsinformation did not return metadata for a linked consolidation.',
           );
-        return (await sameAct(graph, candidate)) ? candidate : null;
+        return { candidate, lineage: await sameAct(graph, candidate) };
       }),
     );
-    const candidates = linked.filter((candidate) => candidate !== null);
-    if (candidates.length === 0) return { found: true, graph, hops };
-    if (candidates.some((candidate) => visited.has(candidate.document.eli_path)))
+    const candidates = linked
+      .filter(({ lineage }) => lineage === true)
+      .map(({ candidate }) => candidate);
+    if (
+      linked.some(
+        ({ candidate, lineage }) => lineage !== false && visited.has(candidate.document.eli_path),
+      )
+    )
       throw sourceUnavailable('Retsinformation returned a cycle in the consolidation links.');
     const [next] = candidates;
-    if (candidates.length !== 1 || !next) {
+    if (candidates.length > 1) {
       return {
         found: false,
         reason: 'ambiguous',
@@ -168,6 +179,23 @@ async function consolidation(
         candidates: candidates.map((candidate) => candidate.document),
       };
     }
+    for (const { candidate, lineage } of linked) {
+      if (lineage !== 'empty') continue;
+      const successors = candidate.relations.consolidated_by;
+      if (
+        !next ||
+        successors?.length !== 1 ||
+        successors[0]?.eli_path !== next.document.eli_path ||
+        !next.relations.consolidates?.some(
+          ({ eli_path }) => eli_path === candidate.document.eli_path,
+        )
+      ) {
+        throw sourceUnavailable(
+          'Retsinformation could not verify the linked consolidation’s lineage.',
+        );
+      }
+    }
+    if (!next) return { found: true, graph, hops };
     const { eli_path, eli_uri } = next.document;
     visited.add(eli_path);
     hops.push({ eli_path, eli_uri });
@@ -241,7 +269,8 @@ export const citationLookupSchema = z
   .describe('Resolution of one input citation.');
 type CitationLookup = z.infer<typeof citationLookupSchema>;
 
-function parseCitation(citation: string) {
+/** Split a supported citation into its document identifier and optional provision. */
+export function parseCitation(citation: string) {
   const section = citation.indexOf('§');
   if (section < 0) return { identifier: parseIdentifier(citation) };
   const provision = normalizeProvisionAddress(citation.slice(section));

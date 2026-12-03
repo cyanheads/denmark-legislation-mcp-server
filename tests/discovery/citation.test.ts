@@ -1,8 +1,9 @@
 /** @fileoverview Citation batch contract and ELI successor traversal. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
+import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
 import {
   expectFailure,
@@ -14,6 +15,8 @@ import {
 } from './http-fixture.js';
 
 const ontology = 'http://data.europa.eu/eli/ontology#';
+
+beforeEach(invalidateSource);
 
 function timelineRow(href: string, documentTypeId: number, supplied: Record<string, unknown> = {}) {
   return {
@@ -148,6 +151,154 @@ it('distinguishes an unreadable timeline from a verified foreign consolidation',
     results: [{ citation: root, found: false, reason: 'source_unavailable' }],
   });
   expect(calls).toHaveLength(4);
+});
+
+it.each(['reciprocal', 'missing reverse edge', 'empty only', 'malformed', 'missing anchor'])(
+  'requires verified convergence to continue past an empty timeline (%s)',
+  async (evidence) => {
+    const root = '/eli/lta/1985/571';
+    const older = '/eli/retsinfo/1991/11006';
+    const verified = '/eli/lta/2007/1365';
+    const terminal = '/eli/lta/2014/433';
+    const routes = {
+      [`${root}.json`]: eli(root, 'LOVH', {
+        consolidated_by: evidence === 'empty only' ? [older] : [older, verified],
+      }),
+      [`${older}.json`]: eli(older, 'DSKH', { consolidated_by: [verified] }),
+      [`${verified}.json`]: eli(verified, 'LBKH', {
+        consolidated_by: [terminal],
+        consolidates: evidence === 'missing reverse edge' ? [root] : [root, older],
+      }),
+      [`${terminal}.json`]: eli(terminal, 'LBKH', { consolidates: [verified] }),
+      [`/api/document${older}`]: websiteDocument('A19910110030', { id: 59053 }),
+      [`/api/document${verified}`]: websiteDocument('A20070136529', { id: 105127 }),
+      [`/api/document${terminal}`]: websiteDocument('A20140043329', { id: 161411 }),
+      '/api/document/59053/timeline': Response.json(
+        evidence === 'malformed'
+          ? {}
+          : evidence === 'missing anchor'
+            ? [timelineRow(root, 10, { isMainLaw: true })]
+            : [],
+      ),
+      '/api/document/105127/timeline': chainTimeline(verified, root),
+      '/api/document/161411/timeline': chainTimeline(terminal, root, verified),
+    };
+    publisher(routes);
+    const result = await runToolContract(lookupCitationTool, { citations: [root] });
+    expect(output(result)).toMatchObject({
+      results: [
+        evidence === 'reciprocal'
+          ? {
+              found: true,
+              document: { eli_path: root },
+              current_consolidation: { eli_path: terminal },
+              resolved_from: {
+                consolidation_hops: [{ eli_path: verified }, { eli_path: terminal }],
+              },
+            }
+          : { found: false, reason: 'source_unavailable', retryable: false },
+      ],
+    });
+    expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  },
+);
+
+it('preserves padded Ombudsman ELIs without conflating a differently numbered URL', async () => {
+  const padded = '/eli/fob/2019/0501';
+  const unpadded = '/eli/fob/2019/501';
+  const calls = publisher({
+    [`${padded}.json`]: eli(padded, 'FOUC'),
+    [`${unpadded}.json`]: new Response(null, { status: 404 }),
+  });
+  const result = await runToolContract(lookupCitationTool, {
+    citations: [
+      padded,
+      `${origin}${padded}/dan/xml`,
+      unpadded,
+      '/eli/fob/2019/0000',
+      '/eli/lta/2019/0501',
+    ],
+  });
+  expect(output(result)).toMatchObject({
+    results: [
+      {
+        found: true,
+        document: { eli_path: padded },
+        resolved_from: { matched: { eli_path: padded } },
+      },
+      {
+        found: true,
+        document: { eli_path: padded },
+        resolved_from: { matched: { eli_path: padded } },
+      },
+      { found: false, reason: 'not_found' },
+      { found: false, reason: 'invalid_identifier' },
+      { found: false, reason: 'invalid_identifier' },
+    ],
+  });
+  expect(calls.map((url) => url.pathname)).toEqual([`${padded}.json`, `${unpadded}.json`]);
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+});
+
+it('keeps a current exact title and does not broaden a failed current search', async () => {
+  const current = '/eli/lta/2014/433';
+  const calls = stubHttp((url) => {
+    if (url.pathname === `${current}.json`) return eli(current, 'LBKH');
+    expect(url.pathname).toBe('/api/documentsearch');
+    expect(url.searchParams.get('h')).toBe('false');
+    if (url.searchParams.get('pttl') === 'Kildeloven') return new Response(null, { status: 403 });
+    return searchResponse([{ ...searchRow(161411, current), isHistoryFlag: false }], 1, 25);
+  });
+  const result = await runToolContract(lookupCitationTool, {
+    citations: ['Forvaltningsloven', 'Kildeloven'],
+  });
+  expect(output(result)).toMatchObject({
+    results: [
+      { found: true, document: { eli_path: current, current_text: true } },
+      { found: false, reason: 'source_unavailable', retryable: false },
+    ],
+  });
+  expect(calls.filter((url) => url.pathname === '/api/documentsearch')).toHaveLength(2);
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+});
+
+it('uses historical exact-title results only after zero current matches', async () => {
+  const historical = '/eli/lta/2000/429';
+  const calls = stubHttp((url) => {
+    if (url.pathname === `${historical}.json`) return eli(historical, 'LOVH');
+    expect(url.pathname).toBe('/api/documentsearch');
+    const title = url.searchParams.get('pttl');
+    if (url.searchParams.get('h') === 'false') return searchResponse([], 0, 25);
+    if (title === 'Persondataloven')
+      return searchResponse([{ ...searchRow(429, historical), isHistoryFlag: true }], 1, 25);
+    if (title === 'Aktieselskabsloven')
+      return searchResponse(
+        Array.from({ length: 5 }, (_, index) => ({ ...searchRow(index + 1), isHistoryFlag: true })),
+        5,
+        25,
+      );
+    return searchResponse([], 0, 25);
+  });
+  const result = await runToolContract(lookupCitationTool, {
+    citations: ['Persondataloven', 'Aktieselskabsloven', 'Ukendtloven', 'Persondataloven § 6'],
+  });
+  expect(output(result)).toMatchObject({
+    results: [
+      { found: true, document: { eli_path: historical, current_text: false } },
+      {
+        found: false,
+        reason: 'ambiguous',
+        candidate_total: 5,
+        candidates: Array.from({ length: 5 }, () => ({ current_text: false })),
+        guidance: expect.stringContaining('status: "all"'),
+      },
+      { found: false, reason: 'not_found', guidance: expect.stringContaining('status: "all"') },
+      { found: true, provision: '§ 6', document: { eli_path: historical } },
+    ],
+  });
+  expect(calls.filter((url) => url.pathname === '/api/documentsearch')).toHaveLength(6);
+  expect(calls.filter((url) => url.pathname === `${historical}.json`)).toHaveLength(1);
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
 });
 
 it('resolves an act with mixed JSON-LD commencement references', async () => {

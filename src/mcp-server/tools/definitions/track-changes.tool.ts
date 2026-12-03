@@ -12,8 +12,12 @@ import {
 } from '../../../services/changes/change-feed.js';
 import { publications } from '../../../services/changes/publications.js';
 import { changeReasonSchema } from '../../../services/reference/change-reasons.js';
-import { resolveTypeFilters } from '../../../services/reference/document-types.js';
+import {
+  classificationSchema,
+  resolveTypeFilters,
+} from '../../../services/reference/document-types.js';
 import { mediumSchema, mediumSearchId } from '../../../services/reference/media.js';
+import { ministryFilterSchema, resolveMinistry } from '../../../services/reference/ministries.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
 const filterFields = {
@@ -33,6 +37,9 @@ const filterFields = {
     .min(1)
     .optional()
     .describe('Filter publications by document type. See dklaw_list_reference.'),
+  classification: classificationSchema
+    .optional()
+    .describe('Filter publications by category. Intersects with document_types.'),
   reasons: z
     .array(changeReasonSchema.describe('One Retsinformation change reason.'))
     .min(1)
@@ -44,10 +51,13 @@ const filterFields = {
 export const trackChangesTool = tool('dklaw_track_changes', {
   title: 'Track Danish legislation changes',
   description:
-    'List Danish publications or changes in an inclusive date window. Publication dates come from website search. Changed documents come from the Atom feed, which records only the latest change per document. Use the returned coverage to interpret incomplete windows and next_offset to continue.',
+    'List Danish publications or changes in an inclusive date window. Filter publications by ministry, classification, or document type. Changed documents come from the Atom feed, which records only the latest change per document. Use the returned coverage to interpret incomplete windows and next_offset to continue.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     ...filterFields,
+    ministry: ministryFilterSchema.describe(
+      'Filter publications by one ministry or authority from dklaw_list_reference with topic ministries.',
+    ),
     medium: z
       .preprocess(
         (value) => (typeof value === 'string' && !value.trim() ? undefined : value),
@@ -71,7 +81,16 @@ export const trackChangesTool = tool('dklaw_track_changes', {
   }),
   output: z.object({
     items: z.array(changeItemSchema).describe('Matching rows, newest first.'),
-    applied_filters: z.object(filterFields).describe('Effective date, mode and filters.'),
+    applied_filters: z
+      .object({
+        ...filterFields,
+        ministry: z.string().optional().describe('Resolved Danish ministry or authority name.'),
+        document_type_ids: z
+          .array(z.int().positive())
+          .optional()
+          .describe('Effective document type IDs when a publication classification is applied.'),
+      })
+      .describe('Effective date, mode and filters.'),
     coverage: coverageSchema,
     offset: z.number().describe('Applied offset.'),
     limit: z.number().describe('Applied page size.'),
@@ -113,19 +132,22 @@ export const trackChangesTool = tool('dklaw_track_changes', {
       recovery: 'Restart at offset zero with the same date range.',
     },
   ],
-  async handler({ offset, limit: requested, ...input }, ctx) {
+  async handler({ offset, limit: requested, ministry: requestedMinistry, ...input }, ctx) {
     if (input.from > input.to || input.to > copenhagenNow().date)
       throw ctx.fail(
         'invalid_filter',
         'The date window must be ordered and end on or before today in Copenhagen.',
       );
     if (
-      (input.kind === 'changed' && input.document_types) ||
+      (input.kind === 'changed' &&
+        (input.document_types ||
+          input.classification ||
+          (requestedMinistry !== undefined && requestedMinistry !== ''))) ||
       (input.kind === 'published' && input.reasons)
     )
       throw ctx.fail(
         'invalid_filter',
-        'document_types applies to publications and reasons applies to changes.',
+        'document_types, classification and ministry apply to publications. reasons applies to changes.',
       );
     const limit = Math.min(requested, 100);
     const notices: string[] = [];
@@ -155,21 +177,27 @@ export const trackChangesTool = tool('dklaw_track_changes', {
         notices,
       };
     }
+    const ministry =
+      requestedMinistry === undefined || requestedMinistry === ''
+        ? undefined
+        : resolveMinistry(requestedMinistry);
+    const typeIds = resolveTypeFilters(input.document_types, input.classification);
     const query = new URLSearchParams();
     if (input.medium) query.set('ppm', String(mediumSearchId(input.medium)));
-    for (const id of resolveTypeFilters(input.document_types) ?? []) query.append('dt', String(id));
-    const { items, total } = await publications(
-      input.from,
-      input.to,
-      query,
-      offset,
-      limit,
-      request,
-    );
+    if (ministry) query.set('r', String(ministry.id));
+    for (const id of typeIds ?? []) query.append('dt', String(id));
+    const { items, total } =
+      typeIds?.length === 0
+        ? { items: [], total: 0 }
+        : await publications(input.from, input.to, query, offset, limit, request);
     if (!total) notices.push('Widen the date window or remove publication filters.');
     return {
       items,
-      applied_filters: input,
+      applied_filters: {
+        ...input,
+        ministry: ministry?.name,
+        ...(input.classification !== undefined && { document_type_ids: typeIds }),
+      },
       coverage: {
         source: 'website_search' as const,
         completeness: 'exact' as const,

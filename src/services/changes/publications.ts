@@ -49,7 +49,7 @@ export async function publications(
       relative = firstIndex - (lower.total - anchorTotal);
       if (relative + count > searchWindowSize)
         throw serviceUnavailable(
-          'Retsinformation cannot page this deeply within one publication date. Narrow the document types or medium.',
+          'Retsinformation cannot page this deeply within one publication date. Narrow the ministry, classification, document types or medium.',
           { reason: 'source_unavailable', retryable: false },
         );
     }

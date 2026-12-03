@@ -52,7 +52,9 @@ export const getDocumentTool = tool('dklaw_get_document', {
     outline: z
       .enum(['sections', 'provisions'])
       .default('sections')
-      .describe('Show section selectors by default, or also page the exact provision selectors.'),
+      .describe(
+        'Show section selectors by default, or page exact provision selectors. Provision mode includes sections only on the unscoped first page.',
+      ),
     section_selector: z
       .string()
       .trim()

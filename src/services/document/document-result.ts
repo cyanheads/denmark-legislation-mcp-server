@@ -83,7 +83,10 @@ const outline = z.discriminatedUnion('kind', [
             })
             .describe('One ordered section or heading.'),
         )
-        .describe('Ordered headings and ordinary body groups.'),
+        .optional()
+        .describe(
+          'Ordered headings and ordinary body groups, present in section mode and on the first unscoped provision page.',
+        ),
       provisions: z
         .array(
           part
@@ -249,6 +252,13 @@ const page = z
   .describe('Pagination for the pinned text selection.');
 const result = z
   .discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('invalid_address').describe('The supplied address has invalid syntax.'),
+        address,
+        guidance,
+      })
+      .describe('Malformed address with syntax guidance.'),
     z
       .object({
         kind: z.literal('found').describe('The requested address was found.'),

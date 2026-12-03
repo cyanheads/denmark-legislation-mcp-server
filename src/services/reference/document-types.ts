@@ -192,7 +192,12 @@ function resolveType(value: string): number {
     matches.length > 1
       ? 'The document type name is ambiguous. Use an exact type code from dklaw_list_reference.'
       : 'Unknown document type. Use a code or exact Danish name from dklaw_list_reference.',
-    { reason: 'invalid_filter' },
+    {
+      reason: 'invalid_filter',
+      recovery: {
+        hint: 'Call dklaw_list_reference with topic document_types and use an exact type code or unambiguous name.',
+      },
+    },
   );
 }
 

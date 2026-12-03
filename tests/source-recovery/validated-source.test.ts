@@ -131,7 +131,7 @@ it('refetches the timeline after the current row selects the wrong canonical anc
     [`/api/document${document}`]: websiteDocument(accession),
     '/api/document/241483/references/0': Response.json({
       documentId: 241483,
-      referenceGroups: [],
+      referenceGroups: [{ header: 'Senere ændringer til forskriften', references: [] }],
       euReferenceGroups: [],
       documentLinkGroups: [],
     }),

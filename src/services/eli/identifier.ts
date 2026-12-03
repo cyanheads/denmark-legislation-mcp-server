@@ -10,7 +10,8 @@ import type { Eli } from './document-summary.js';
 export const eliOrigin = 'https://www.retsinformation.dk';
 
 const accessionPattern = /^(?:[A-Z]\d{11}|\d{5}[A-Z0-9][A-Z](?:\d{5}|[A-Z]\d{4}))$/i;
-const legalPath = /^(\/eli\/(?:lta|ltb|ltc|mt|retsinfo|fob)\/\d{4}\/[1-9]\d*)(?=$|[/.])/i;
+const legalPath =
+  /^(\/eli\/(?:fob\/\d{4}\/0*[1-9]\d*|(?:lta|ltb|ltc|mt|retsinfo)\/\d{4}\/[1-9]\d*))(?=$|[/.])/i;
 const accessionPath = /^(\/eli\/(ft|accn)\/([A-Z0-9]+))(?=$|[/.])/i;
 const datedPath =
   /^(\/eli\/regel\/(lov|lbk|bek|cir|and)\/(\d{4})\/(\d{2})\/(\d{2})\/([1-9]\d*))(?=$|[/.])/i;

@@ -15,7 +15,7 @@ import {
 export const listReferenceTool = tool('dklaw_list_reference', {
   title: 'List Danish legislation reference',
   description:
-    'Look up accepted document types, ministries, publication media, citation and provision formats, source status and change reasons, or Retsinformation corpus coverage. Use document_types to choose filters for dklaw_search_documents and dklaw_track_changes, or ministries to choose a search ministry.',
+    'Look up document types, ministries, publication media, search syntax, citation and provision formats, source status, change reasons or corpus coverage. Use document_types and ministries to choose filters for dklaw_search_documents and dklaw_track_changes. Use search_syntax for full-text query operators.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
   input: z.object({
     topic: referenceTopicSchema.describe('Reference topic to list.'),

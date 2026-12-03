@@ -119,7 +119,8 @@ export async function optionalSuccessor(
   try {
     const next = await metadata(successor, optional);
     if (!next) return 'unverified';
-    return (await consolidationLineage(optional)(graph, next)) ? successor : undefined;
+    const lineage = await consolidationLineage(optional)(graph, next);
+    return lineage === 'empty' ? 'unverified' : lineage ? successor : undefined;
   } catch (error) {
     request.signal.throwIfAborted();
     if (error !== timeout.reason && !isOptionalDocumentFailure(error, request)) throw error;

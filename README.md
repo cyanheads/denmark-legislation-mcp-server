@@ -13,9 +13,15 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/denmark-legislation-mcp-server/releases/latest/download/denmark-legislation-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=denmark-legislation-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvZGVubWFyay1sZWdpc2xhdGlvbi1tY3Atc2VydmVyIl19) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22denmark-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fdenmark-legislation-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/denmark-legislation-mcp-server/releases/latest/download/denmark-legislation-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22denmark-legislation-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fdenmark-legislation-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
+
+</div>
+
+<div align="center">
+
+**Public Hosted Server:** [https://denmark-legislation.caseyjhand.com/mcp](https://denmark-legislation.caseyjhand.com/mcp)
 
 </div>
 
@@ -23,7 +29,7 @@
 
 ## Overview
 
-Danish legislation, administrative decisions, Folketing documents, and Ombudsman opinions from Retsinformation, published by Civilstyrelsen. Search in Danish, resolve citations to European Legislation Identifiers (ELIs), read provisions and annexes, trace consolidations and amendments, and follow new publications and source changes. Runs as a stdio process or a local Streamable HTTP server, with no API key.
+Danish legislation, administrative decisions, Folketing documents, and Ombudsman opinions from Retsinformation, published by Civilstyrelsen. Search in Danish, resolve citations to European Legislation Identifiers (ELIs), read provisions and annexes, trace consolidations and amendments, and follow new publications and source changes. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no API key.
 
 ### Tools
 
@@ -43,6 +49,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_search_documents` <sub>tool</sub>
 
 - Optional filters `query` (Danish terms), `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
+- Spaces between terms match any term. Use `AND` to narrow a search, or look up `search_syntax` for the other supported operators.
 - Zero-based `page` continued via `next_page`, up to 100 rows per page (default 25). Retsinformation pages through only the first 10,000 matches, so narrow broad queries with filters or dates
 - Rows carry canonical ELI links. `total` counts all matches, including those beyond the window. The last reachable page sets `next_page` to `null` and explains how to narrow a truncated search.
 
@@ -51,7 +58,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_provisions` <sub>tool</sub>
 
 - `document` plus `version`, default `current`, which follows verified consolidation links to the terminal consolidation; `as_given` keeps the cited revision
-- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Each result is `found`, `not_found`, or `outline` (a long or ambiguous match, with selectors); a legacy HTML document returns its body as one `legacy_text` page
+- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Malformed addresses return an `invalid_address` row with the original input and guidance. Valid addresses return `found`, `not_found`, or `outline` (a long or ambiguous match, with selectors); a legacy HTML document returns its body as one `legacy_text` page
 - Selector mode: `selector` (default `body`) with `offset` and `limit` in Unicode code points (default 12,000). Continue with the returned selector, the canonical ELI as `document`, `version: "as_given"`, and `page.next_offset`; a selector from a changed revision fails as `selector_changed`
 
 ---
@@ -59,7 +66,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_document` <sub>tool</sub>
 
 - `document` plus `version`, default `as_given` (the opposite of `dklaw_get_provisions`); `current` follows verified consolidation links. `include: ["bill_history"]` adds the parliamentary history and the publisher's historical cause
-- Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, or `unavailable`. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`. Continue on the same document and revision with `next_offset`.
+- Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, or `unavailable`. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`. Keep the first unscoped page for its `outline.sections`. Scoped and continuation pages omit that field. Continue on the same document and revision with `next_offset`.
 
 ---
 
@@ -72,7 +79,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 ### `dklaw_get_relations` <sub>tool</sub>
 
-- `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, or `publication_exemption_reference`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
+- `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, `publication_exemption_reference`, or `shares_eu_reference`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
 - `status` `current` (default) keeps only current subordinate rules and `basis_for` links; `all` adds historical and unclassified ones. Rows carry `relation`, the amending `paragraph` where reported, and their `source`; `coverage.completeness` turns `partial` when a typed group can't be established, with `relation: "basis_for"` as the fallback
 
 ---
@@ -80,6 +87,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_lookup_citation` <sub>tool</sub>
 
 - `citations`: ELI paths or URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
+- Exact popular titles resolve current editions first. A title found only in historical records resolves to its edition or returns candidates if several match.
 - Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a trailing `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
 
 ---
@@ -87,14 +95,14 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_track_changes` <sub>tool</sub>
 
 - `from` and `to` as inclusive Copenhagen dates (`YYYY-MM-DD`, ending no later than today), optional `medium`, and `offset` / `limit` (default 25, capped at 100)
-- `kind: "published"` (default) lists new publications by publication date and accepts `document_types`; counts that drift while paging fail as `window_changed`, so restart at offset 0
+- `kind: "published"` (default) lists new publications by publication date and accepts `ministry`, `classification`, and `document_types`; counts that drift while paging fail as `window_changed`, so restart at offset 0
 - `kind: "changed"` reads the ELI Atom feed, which keeps only each document's latest change, and accepts `reasons` (default: content changes, metadata-and-content changes, and removals). Read `coverage` (`source`, `completeness`, `date_basis`) before trusting `total`; when the feed is down, recent days come from the daily harvest API with `date_basis: "harvest_window_end"`
 
 ---
 
 ### `dklaw_list_reference` <sub>tool</sub>
 
-- One `topic`: `document_types`, `media`, `ministries`, `identifiers`, `provisions`, `status`, `change_reasons`, or `coverage`, answered offline
+- One `topic`: `document_types`, `media`, `ministries`, `identifiers`, `provisions`, `status`, `change_reasons`, `search_syntax`, or `coverage`, answered offline
 - Returns the topic's `entries` and the `source` URL they come from. `coverage` lists approximate corpus counts, the LexDania XML floor (publications after 2007-09-24), and the change-feed scope; Danish court case law lives in the separate Domsdatabasen corpus
 
 ## Features
@@ -119,7 +127,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http denmark-legislation-mcp-server https://denmark-legislation.caseyjhand.com/mcp
+```
+
+Or run it locally:
 
 ```sh
 claude mcp add denmark-legislation-mcp-server -- npx -y @cyanheads/denmark-legislation-mcp-server
@@ -151,9 +165,15 @@ For Docker or a source build, see [Running the server](#running-the-server).
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
-| `MCP_USAGE_REPORTING` | Set `true` to send the server's author a daily and shutdown summary of tool-call counts, failure kinds, and latency. Argument values and outputs are never included; `DO_NOT_TRACK` turns it off. | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the common framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

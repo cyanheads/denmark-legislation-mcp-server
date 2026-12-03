@@ -98,6 +98,19 @@ it('passes repeated type keys, normalizes filters and exposes the second page', 
   expect(rendered(second).join('\n')).toContain('"next_page": null');
 });
 
+it('keeps padded and ordinary Ombudsman identifiers on a search page', async () => {
+  stubHttp(() =>
+    searchResponse([searchRow(1, '/eli/fob/2019/0501'), searchRow(2, '/eli/fob/2026/10')], 2, 25),
+  );
+  const result = await runToolContract(searchDocumentsTool, {});
+  const paths = ['/eli/fob/2019/0501', '/eli/fob/2026/10'];
+  expect(result.structuredContent).toMatchObject({
+    documents: paths.map((eli_path) => ({ eli_path })),
+    total: 2,
+  });
+  for (const path of paths) expect(rendered(result).join('\n')).toContain(origin + path);
+});
+
 it('distinguishes zero results and a page past the end, preserving the applied cap', async () => {
   const calls = stubHttp((url) => {
     const { searchParams } = url;
@@ -148,6 +161,26 @@ it('returns zero for an empty type intersection without a request', async () => 
   });
   expect(rendered(result)).toContain('documents: []');
   expect(calls).toEqual([]);
+});
+
+it.each([
+  ['lov nr 502 af 23. maj 2018', true],
+  ['lov nr 502 af 23. maj 2018 § 1', true],
+  ['/eli/lta/2018/502', true],
+  ['A20180050229', true],
+  ['persondata behandling', false],
+  ['persondata § 1', false],
+  ['+persondata -behandling', false],
+] as const)('forwards %s and offers lookup for explicit citations', async (query, citation) => {
+  const calls = stubHttp(() => searchResponse([searchRow(1)], 1, 25));
+  const result = await runToolContract(searchDocumentsTool, { query });
+  const guidance = 'Resolve the citation directly with dklaw_lookup_citation.';
+  expect(result.structuredContent).toMatchObject({
+    total: 1,
+    notices: citation ? [guidance] : [],
+  });
+  expect(rendered(result).join('\n').includes(guidance)).toBe(citation);
+  expect(calls.map((url) => url.searchParams.get('t'))).toEqual([query]);
 });
 
 it.each([
@@ -239,19 +272,20 @@ it('returns all 100 rows when the requested page reaches the cap', async () => {
 });
 
 it.each([
-  { query: 'law (amended)' },
-  { ministry: 'unknown' },
-  { celex: '123' },
-  { year_from: 2025, year_to: 2024 },
-  { published_from: '2023-02-29' },
-  { document_types: ['unknown'] },
-])('rejects invalid filters before fetching: %j', async (input) => {
+  { input: { query: 'law (amended)' }, hint: 'unsupported punctuation' },
+  { input: { ministry: 'unknown' }, hint: 'topic ministries' },
+  { input: { celex: '123' }, hint: '32016R0679' },
+  { input: { year_from: 23 }, hint: 'four-digit' },
+  { input: { year_from: 2025, year_to: 2024 }, hint: 'year_from' },
+  { input: { published_from: '2023-02-29' }, hint: 'YYYY-MM-DD' },
+  { input: { document_types: ['unknown'] }, hint: 'topic document_types' },
+])('rejects invalid filters before fetching: $input', async ({ input, hint }) => {
   const calls = stubHttp(() => Response.error());
   expectFailure(
     await runToolContract(searchDocumentsTool, input),
     JsonRpcErrorCode.ValidationError,
     'invalid_filter',
-    'dklaw_list_reference',
+    hint,
   );
   expect(calls).toEqual([]);
 });
@@ -288,13 +322,20 @@ it.each([
   ['ministries', { id: 1, name: 'Justitsministeriet' }],
   [
     'identifiers',
-    { form: 'canonical_eli', examples: expect.arrayContaining(['/eli/lta/2024/289']) },
+    {
+      form: 'canonical_eli',
+      examples: expect.arrayContaining(['/eli/lta/2024/289', '/eli/fob/2019/0501']),
+    },
   ],
   [
     'provisions',
     { form: 'section', examples: expect.arrayContaining(['§ 4, stk. 2, nr. 1, litra a']) },
   ],
   ['status', { status: 'sunset_clause', code: 70 }],
+  [
+    'search_syntax',
+    { form: 'boolean', examples: expect.arrayContaining(['persondata AND behandling']) },
+  ],
   ['change_reasons', { reason: 'RemovedDocument' }],
   ['coverage', { scope: 'lex_dania', meaning: expect.stringContaining('2007-09-24') }],
 ] as const)('lists %s offline with equivalent formatted rows', async (topic, expected) => {

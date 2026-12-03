@@ -13,6 +13,14 @@ export const ministryReferenceSchema = z.object({
 });
 type MinistryReference = z.infer<typeof ministryReferenceSchema>;
 
+/** Search filter accepting the authority's exact name or numeric ID. */
+export const ministryFilterSchema = z
+  .union([
+    z.string().trim().describe('Exact Danish ministry name or numeric ID from topic ministries.'),
+    z.int().describe('Numeric website ministry ID from topic ministries.'),
+  ])
+  .optional();
+
 const snapshot: readonly (readonly [id: number, name: string])[] = [
   [216, 'Beskæftigelses- og Ligestillingsministeriet'],
   [30, 'Beskæftigelsesministeriet'],
@@ -58,6 +66,9 @@ export function resolveMinistry(value: string | number): MinistryReference {
   if (!ministry) {
     throw validationError('Unknown ministry. Use an ID or exact name from dklaw_list_reference.', {
       reason: 'invalid_filter',
+      recovery: {
+        hint: 'Call dklaw_list_reference with topic ministries and use an ID or exact name.',
+      },
     });
   }
   return ministry;

@@ -17,11 +17,9 @@ import {
 } from '../../../services/document/document-result.js';
 import { loadDocumentText } from '../../../services/document/load-document-text.js';
 import {
-  selectAddress,
-  selectText,
+  readDocumentParts,
   validateTextSelector,
 } from '../../../services/document-text/document-text-service.js';
-import { parseProvisionAddress } from '../../../services/document-text/provision-address.js';
 import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
@@ -80,7 +78,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       reason: 'invalid_provision_request',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'Address mode was combined with selector or page arguments, or an address or selector was malformed.',
+      when: 'Address mode was combined with selector or page arguments, or a selector was malformed or unpinned for continuation.',
       recovery:
         'Use dklaw_list_reference with topic provisions or copy a selector from dklaw_get_document. Use outline provisions there to page exact provision selectors.',
     },
@@ -120,12 +118,6 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
           'Use either provisions or selector pagination.',
         );
       }
-      if (provisions.some((address) => !parseProvisionAddress(address))) {
-        throw ctx.fail(
-          'invalid_provision_request',
-          'One or more Danish provision addresses have invalid syntax.',
-        );
-      }
     } else {
       validateTextSelector(selector || 'body', offset ?? 0);
     }
@@ -136,18 +128,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     const source = await loadDocumentText(graph, request, true);
     const identity = documentIdentity(resolved, source.parsed, source.website);
     identity.notices.push(...source.notices);
-    const tree = source.tree;
-    const results = !tree
-      ? [
-          {
-            kind: 'unavailable' as const,
-            guidance:
-              'Retry later or open the canonical Retsinformation page and available source formats.',
-          },
-        ]
-      : provisions && tree.kind === 'lex_dania'
-        ? provisions.map((address) => selectAddress(tree, address))
-        : [selectText(tree, selector || 'body', offset, limit)];
+    const results = readDocumentParts(source.tree, provisions, selector || 'body', offset, limit);
     return {
       ...identity,
       version: input.version,

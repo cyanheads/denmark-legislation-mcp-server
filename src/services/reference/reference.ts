@@ -36,12 +36,13 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'canonical_eli',
     grammar:
-      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. Use /eli/ft/{accession} for Folketing documents. The full HTTPS URL and recognized format suffixes are accepted.',
+      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. Positive fob numbers can include leading zeroes. Use /eli/ft/{accession} for Folketing documents. The full HTTPS URL and recognized format suffixes are accepted.',
     examples: [
       '/eli/lta/2024/289',
       'https://www.retsinformation.dk/eli/lta/2024/289',
       '/eli/ft/202312L00079',
       '/eli/fob/2026/10',
+      '/eli/fob/2019/0501',
     ],
   },
   {
@@ -69,8 +70,31 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'popular_title',
     grammar:
-      'Send the exact popular title used by the publisher. Multiple documents may share that title.',
+      'Send the exact popular title used by the publisher. Citation lookup searches current texts first and includes historical texts only when no current title matches. To see both, search the exact popular_title with status all in dklaw_search_documents.',
     examples: ['Databeskyttelsesloven', 'Retsplejeloven'],
+  },
+];
+const searchSyntax: z.infer<typeof grammarSchema>[] = [
+  {
+    form: 'boolean',
+    grammar:
+      'Space-separated terms match any term by default, as with OR. Use AND to require both terms.',
+    examples: ['persondata behandling', 'persondata OR behandling', 'persondata AND behandling'],
+  },
+  {
+    form: 'required_or_excluded_term',
+    grammar: 'Prefix a term with + to require it or - to exclude it.',
+    examples: ['+persondata +behandling', 'behandling -persondata'],
+  },
+  {
+    form: 'phrase',
+    grammar: 'Enclose consecutive words in double quotes to search for a phrase.',
+    examples: ['"behandling af persondata"'],
+  },
+  {
+    form: 'prefix',
+    grammar: 'Append * to match indexed words that start with the given prefix.',
+    examples: ['persondat*'],
   },
 ];
 const provisions: z.infer<typeof grammarSchema>[] = [
@@ -183,6 +207,7 @@ const topics = {
   media: { entries: publicationMedia, source: `${origin}/api/eli/routing-data` },
   ministries: { entries: ministries, source: `${origin}/api/ressort` },
   identifiers: { entries: identifiers, source: eliDocumentation },
+  search_syntax: { entries: searchSyntax, source: `${origin}/documents` },
   provisions: { entries: provisions, source: eliDocumentation },
   status: { entries: status, source: origin },
   change_reasons: {
@@ -203,7 +228,7 @@ export const referenceEntrySchema = z
     documentTypeReferenceSchema.describe('Document type filter vocabulary.'),
     mediumReferenceSchema.describe('Publication medium vocabulary.'),
     ministryReferenceSchema.describe('Ministry or authority filter vocabulary.'),
-    grammarSchema.describe('Identifier or provision address form.'),
+    grammarSchema.describe('Identifier, provision address, or search syntax form.'),
     statusSchema.describe('Published text status or historical cause.'),
     changeReasonReferenceSchema.describe('Change-feed reason.'),
     coverageSchema.describe('Source or corpus coverage.'),

@@ -34,7 +34,10 @@ function reference(eliPath: string, paragraph?: number, isHistorical = true) {
 type Group = { header: string; references: (ReturnType<typeof reference> & { title?: string })[] };
 function references(
   referenceGroups: Group[] = [],
-  documentLinkGroups: (Group & { type: number })[] = [],
+  documentLinkGroups: (
+    | (Group & { type: number })
+    | { type: number; header: string; data: string }
+  )[] = [],
 ) {
   return Response.json({
     documentId: 241483,
@@ -185,6 +188,71 @@ it('resumes a bounded nested fallback walk and keeps canonical page order and di
     ],
   });
   expect(calls.filter(({ pathname }) => pathname === `${previous[0]}.json`)).toHaveLength(1);
+});
+
+it.each([true, false])(
+  'corroborates a timeline only when the core amendment group is present (%s)',
+  async (present) => {
+    publisher({
+      [`${anchor}.json`]: eli(anchor, 'LBKH', {}, accession),
+      [`/api/document${anchor}`]: websiteDocument(accession),
+      [`${referencesUrl}/0`]: references(
+        present ? [{ header: 'Senere ændringer til forskriften', references: [] }] : [],
+        [
+          {
+            type: 20,
+            header: 'Forskrifter, som relaterer sig til EU dokument 32016R0679',
+            data: '32016R0679',
+          },
+        ],
+      ),
+      [timelineUrl]: Response.json([
+        timelineRow(mainLaw, 10, { isMainLaw: true }),
+        timelineRow(anchor, 30, { isCurrentDocument: true, isHistoric: false }),
+      ]),
+    });
+    const result = await runToolContract(listVersionsTool, { document: anchor, limit: 1 });
+    expect(output(result)).toMatchObject({
+      coverage: { source: 'website_timeline', completeness: present ? 'exact' : 'partial' },
+      total: 2,
+      next_offset: 1,
+      versions: [{ eli_path: anchor, is_pending_amendment: false }],
+    });
+    expect(JSON.parse(rendered(result).join('\n'))).toEqual(output(result));
+  },
+);
+
+it('reads direct order amendments from core rows alongside link descriptors', async () => {
+  const order = '/eli/lta/2011/887';
+  publisher({
+    [`${order}.json`]: eli(order, 'BEKH', { changed_by: [pending] }, accession),
+    [`/api/document${order}`]: websiteDocument(accession),
+    [`${referencesUrl}/0`]: references(
+      [{ header: 'Senere ændringer til forskriften', references: [reference(pending)] }],
+      [
+        {
+          type: 13,
+          header: 'Alle cirkulærer, vejledninger m.v. til denne bekendtgørelse',
+          data: '241483',
+        },
+      ],
+    ),
+  });
+  const result = await runToolContract(listVersionsTool, { document: order, limit: 1 });
+  expect(output(result)).toMatchObject({
+    coverage: { source: 'website_references_and_eli', completeness: 'exact' },
+    total: 2,
+    next_offset: 1,
+    versions: [{ eli_path: pending, is_pending_amendment: true }],
+  });
+  expect(JSON.parse(rendered(result).join('\n'))).toEqual(output(result));
+  expect(
+    output(await runToolContract(listVersionsTool, { document: order, offset: 2 })),
+  ).toMatchObject({
+    total: 2,
+    next_offset: null,
+    versions: [],
+  });
 });
 
 it('merges typed relationship groups and supplemental ELI links before counting or paging', async () => {
@@ -389,6 +457,82 @@ it('keeps partial coverage for malformed EU headings, unknown groups and missing
   );
 });
 
+it('maps act decisions, EU document peers and the website commencement order', async () => {
+  const doc = '/eli/lta/2025/1765';
+  const starts = '/eli/lta/2026/990';
+  const decision = '/eli/retsinfo/2025/9621';
+  const regulation = 'Forskrifter, som relaterer sig til EU dokument 32017R0745';
+  const directive = 'Forskrifter, som relaterer sig til EU dokument 31986L0278';
+  publisher({
+    [`${doc}.json`]: eli(doc, 'LOVC', { commenced_by: [starts] }, accession),
+    [`/api/document${doc}`]: websiteDocument(accession),
+    [`${referencesUrl}/1`]: references(
+      [{ header: 'Sætter i kraft', references: [reference(starts)] }],
+      [
+        {
+          type: 4,
+          header: 'Afgørelser truffet i henhold til denne lov',
+          references: [reference(decision)],
+        },
+        {
+          type: 20,
+          header: regulation,
+          references: [
+            reference(`${doc}/dan`),
+            reference(pending, 1),
+            reference(`${pending}/dan`, 2),
+          ],
+        },
+        { type: 20, header: directive, references: [reference(pending)] },
+      ],
+    ),
+  });
+  const result = await runToolContract(getRelationsTool, { document: doc });
+  expect(output(result)).toMatchObject({
+    total: 4,
+    coverage: { source: 'website_references', completeness: 'exact', notes: [] },
+    relations: [
+      { eli_path: decision, relation: 'decision', source: { group_type: 4 } },
+      {
+        eli_path: starts,
+        relation: 'commenced_by',
+        source: { kind: 'website_references', group_header: 'Sætter i kraft' },
+      },
+      {
+        eli_path: pending,
+        relation: 'shares_eu_reference',
+        celex: '32017R0745',
+        paragraph: 1,
+        source: { group_type: 20, group_header: regulation },
+      },
+      {
+        eli_path: pending,
+        relation: 'shares_eu_reference',
+        celex: '31986L0278',
+        source: { group_type: 20, group_header: directive },
+      },
+    ],
+  });
+  expect(JSON.parse(rendered(result).join('\n'))).toEqual(output(result));
+  for (const [offset, celex, next_offset] of [
+    [0, '32017R0745', 1],
+    [1, '31986L0278', null],
+  ] as const) {
+    const page = await runToolContract(getRelationsTool, {
+      document: doc,
+      relation: 'shares_eu_reference',
+      offset,
+      limit: 1,
+    });
+    expect(output(page)).toMatchObject({
+      total: 2,
+      next_offset,
+      relations: [{ eli_path: pending, celex }],
+    });
+    expect(JSON.parse(rendered(page).join('\n'))).toEqual(output(page));
+  }
+});
+
 it('keeps unknown fallback membership discoverable and sorts ELI rows before page enrichment', async () => {
   const doc = '/eli/lta/2024/710';
   const first = '/eli/lta/2024/10';
@@ -440,6 +584,24 @@ it('keeps unknown fallback membership discoverable and sorts ELI rows before pag
     next_offset: null,
     relations: [{ eli_path: second }],
   });
+});
+
+it('keeps malformed expanded references on the partial ELI fallback', async () => {
+  publisher({
+    [`${anchor}.json`]: eli(anchor, 'LBKH', { changed_by: [pending] }, accession),
+    [`/api/document${anchor}`]: websiteDocument(accession),
+    [`${pending}.json`]: eli(pending, 'LOVC'),
+    [`${referencesUrl}/1`]: references(
+      [{ header: 'Senere ændringer til forskriften', references: [] }],
+      [{ type: 6, header: 'Afgørelser', data: '241483' }],
+    ),
+  });
+  const result = await runToolContract(getRelationsTool, { document: anchor });
+  expect(output(result)).toMatchObject({
+    coverage: { source: 'eli_json_ld', completeness: 'partial' },
+    relations: [{ eli_path: pending, source: { predicate: 'changed_by' } }],
+  });
+  expect(JSON.parse(rendered(result).join('\n'))).toEqual(output(result));
 });
 
 it('clamps an exact relation page without changing source order or its total', async () => {

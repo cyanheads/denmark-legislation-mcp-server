@@ -25,36 +25,51 @@ const reference = z.object({
   retsinfoKlassifikationId: z.int().nullish(),
 });
 const group = z.object({ header: z.string(), references: z.array(reference) });
-const payload = z.object({
+const corePayload = z.object({
   documentId: z.int().positive(),
   referenceGroups: z.array(group),
   euReferenceGroups: z.array(z.unknown()),
+});
+const linkDescriptor = z.object({ type: z.int(), header: z.string(), data: z.string() });
+const descriptorPayload = corePayload
+  .extend({ documentLinkGroups: z.array(linkDescriptor) })
+  .transform(({ documentId, referenceGroups }) => ({
+    documentId,
+    referenceGroups,
+    documentLinkGroups: [],
+  }));
+const expandedPayload = corePayload.extend({
   documentLinkGroups: z.array(group.extend({ type: z.int() })),
 });
 
-/** Public graph relations, in page order. The final two are website-only groups. */
+/** Public graph relations, in page order. Additional values are website-only groups. */
 export const graphRelationSchema = z.enum([
   ...relationSchema.options,
   'shares_eu_implementation',
   'publication_exemption_reference',
+  'shares_eu_reference',
 ]);
 type GraphRelation = z.infer<typeof graphRelationSchema>;
 
+const amendmentHeading = 'Senere ændringer til forskriften';
 const byHeader = new Map<string, GraphRelation>([
   ['Konsolideret ved', 'consolidated_by'],
-  ['Senere ændringer til forskriften', 'changed_by'],
+  [amendmentHeading, 'changed_by'],
   ['Ændrer i/ophæver', 'changes'],
   ['Dokumentets indarbejdede forskrifter', 'consolidates'],
   ['Lovgivning forskriften vedrører', 'based_on'],
   ['Undtaget for offentliggørelse i LT', 'publication_exemption_reference'],
+  ['Sætter i kraft', 'commenced_by'],
 ]);
 const byType = new Map<number, GraphRelation>([
   [3, 'subordinate'],
+  [4, 'decision'],
   [6, 'decision'],
   [5, 'ombudsman'],
   [13, 'subordinate'],
 ]);
 const directiveHeading = /^Forskrifter, som implementerer EU direktiv (3\d{4}L\d{4})$/u;
+const euDocumentHeading = /^Forskrifter, som relaterer sig til EU dokument (3\d{4}[A-Z]\d{4})$/u;
 
 /** One source relationship, with website group or ELI predicate provenance. */
 export const relationRowSchema = documentSummarySchema
@@ -65,7 +80,7 @@ export const relationRowSchema = documentSummarySchema
     celex: z
       .string()
       .optional()
-      .describe('CELEX identifier shared by this EU implementation group.'),
+      .describe('CELEX identifier shared by this EU implementation or reference group.'),
     paragraph: z
       .union([
         z.int().describe('Numeric provision number.'),
@@ -137,12 +152,12 @@ export function websiteReferences(id: number, includeLinks: boolean, request: Re
   return readValidatedJson(
     `/api/document/${id}/references/${includeLinks ? 1 : 0}`,
     request,
-    (raw) => normalizeReferences(raw, id),
+    (raw) => normalizeReferences(raw, id, includeLinks),
   );
 }
 
-function normalizeReferences(raw: unknown, id: number) {
-  const response = payload.safeParse(raw);
+function normalizeReferences(raw: unknown, id: number, includeLinks: boolean) {
+  const response = (includeLinks ? expandedPayload : descriptorPayload).safeParse(raw);
   if (!response.success || response.data.documentId !== id) throw invalidWebsite('references');
   const rows: RelationRow[] = [];
   const unknownGroups: string[] = [];
@@ -151,18 +166,24 @@ function normalizeReferences(raw: unknown, id: number) {
     ...response.data.documentLinkGroups,
   ];
   for (const { type, ...item } of groups) {
-    const celex = type === 1 ? directiveHeading.exec(item.header)?.[1] : undefined;
-    const relation = celex
+    const implementation = type === 1 ? directiveHeading.exec(item.header)?.[1] : undefined;
+    const euReference = type === 20 ? euDocumentHeading.exec(item.header)?.[1] : undefined;
+    const relation = implementation
       ? 'shares_eu_implementation'
-      : type === undefined
-        ? byHeader.get(item.header)
-        : byType.get(type);
+      : euReference
+        ? 'shares_eu_reference'
+        : type === undefined
+          ? byHeader.get(item.header)
+          : byType.get(type);
     if (!relation) {
       if (item.references.length) unknownGroups.push(item.header);
       continue;
     }
     for (const row of item.references)
-      rows.push(websiteRow(row, relation, item.header, type, celex));
+      rows.push(websiteRow(row, relation, item.header, type, implementation ?? euReference));
   }
-  return { rows, unknownGroups };
+  const hasAmendmentGroup = response.data.referenceGroups.some(
+    ({ header }) => header === amendmentHeading,
+  );
+  return { rows, unknownGroups, hasAmendmentGroup };
 }

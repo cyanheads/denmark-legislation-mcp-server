@@ -9,7 +9,7 @@ import type { EliMetadata } from './metadata.js';
 
 type Timeline = NonNullable<Awaited<ReturnType<typeof websiteTimeline>>>;
 
-/** Reuse verified timeline reads during one resolution or citation batch. */
+/** Corroborate each edge using cached timelines, distinguishing an empty candidate timeline. */
 export function consolidationLineage(request: RequestContext) {
   const timelines = new Map<string, Promise<Timeline>>();
   function timeline(graph: EliMetadata) {
@@ -26,10 +26,11 @@ export function consolidationLineage(request: RequestContext) {
     return pending;
   }
 
-  return async (previous: EliMetadata, candidate: EliMetadata): Promise<boolean> => {
+  return async (previous: EliMetadata, candidate: EliMetadata): Promise<boolean | 'empty'> => {
     const candidateCode = candidate.document.type?.code;
     if (candidateCode && !consolidationCodes.has(candidateCode.toUpperCase())) return false;
     const next = await timeline(candidate);
+    if (next === 'empty') return next;
     const candidateRow = next.rows[next.anchorIndex];
     if (!candidateRow?.type.code || !consolidationCodes.has(candidateRow.type.code.toUpperCase()))
       throw unverified();
@@ -40,6 +41,7 @@ export function consolidationLineage(request: RequestContext) {
       previous.document.type?.code ?? previousRows.find((row) => row.type.code)?.type.code;
     if (!previousCode) {
       const prior = await timeline(previous);
+      if (prior === 'empty') throw unverified();
       previousCode = prior.rows[prior.anchorIndex]?.type.code;
       if (!previousCode) throw unverified();
     }
@@ -49,6 +51,7 @@ export function consolidationLineage(request: RequestContext) {
     }
 
     const prior = await timeline(previous);
+    if (prior === 'empty') throw unverified();
     const priorPrincipals = prior.rows.filter((row) => row.is_main_law);
     const nextPrincipals = next.rows.filter((row) => row.is_main_law);
     if (priorPrincipals.length > 0 && nextPrincipals.length > 0) {

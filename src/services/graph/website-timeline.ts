@@ -58,27 +58,25 @@ export const versionRowSchema = documentSummarySchema
   .describe('One source-backed version or amendment in the chain.');
 export type VersionRow = z.infer<typeof versionRowSchema>;
 
-const timelineSchema = z
-  .array(
-    z.object({
-      href: z.string(),
-      shortName: z.string(),
-      title: z.string().nullish(),
-      documentType: z.string(),
-      documentTypeId: z.int().positive(),
-      signatureDate: z.string().nullish(),
-      ressort: z.string().nullish(),
-      isHistoric: z.boolean(),
-      isMainLaw: z.boolean(),
-      isCurrentDocument: z.boolean(),
-      isOutOfOrder: z.boolean(),
-      errorsBeforeItem: z.array(z.string()),
-      errorsAfterItem: z.array(z.string()),
-    }),
-  )
-  .min(1);
+const timelineSchema = z.array(
+  z.object({
+    href: z.string(),
+    shortName: z.string(),
+    title: z.string().nullish(),
+    documentType: z.string(),
+    documentTypeId: z.int().positive(),
+    signatureDate: z.string().nullish(),
+    ressort: z.string().nullish(),
+    isHistoric: z.boolean(),
+    isMainLaw: z.boolean(),
+    isCurrentDocument: z.boolean(),
+    isOutOfOrder: z.boolean(),
+    errorsBeforeItem: z.array(z.string()),
+    errorsAfterItem: z.array(z.string()),
+  }),
+);
 
-/** Read the website's full sequence oldest first and verify the requested canonical anchor. */
+/** Read a verified timeline oldest first, or report a successful empty response. */
 export function websiteTimeline(id: number, anchor: string, request: RequestContext) {
   return readValidatedJson(`/api/document/${id}/timeline`, request, (raw) =>
     normalizeTimeline(raw, anchor),
@@ -88,6 +86,7 @@ export function websiteTimeline(id: number, anchor: string, request: RequestCont
 function normalizeTimeline(raw: unknown, anchor: string) {
   const result = timelineSchema.safeParse(raw);
   if (!result.success) throw invalidTimeline();
+  if (result.data.length === 0) return 'empty' as const;
   const rows = result.data.map((item) => {
     const eli = parseEli(item.href);
     const signedOn = item.signatureDate ? parseDanishDate(item.signatureDate, 'search') : undefined;

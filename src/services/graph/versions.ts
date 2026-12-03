@@ -55,7 +55,7 @@ export async function listDocumentVersions(
     () => internalId(anchor.metadata, request, cachedXmlId(anchor.document.eli_path)),
     request,
   );
-  const [timeline, references] =
+  const [timelineResponse, references] =
     id === null
       ? [null, null]
       : await Promise.all([
@@ -64,6 +64,7 @@ export async function listDocumentVersions(
             : available(() => websiteTimeline(id, anchor.document.eli_path, request), request),
           available(() => websiteReferences(id, false, request), request),
         ]);
+  const timeline = timelineResponse === 'empty' ? null : timelineResponse;
   const later = references?.rows.filter((row) => row.relation === 'changed_by') ?? [];
   const direct = new Map(later.map((row) => [row.eli_path, row]));
   const pending = new Set([
@@ -84,7 +85,8 @@ export async function listDocumentVersions(
   if (timeline) {
     const notes = new Set<string>();
     const missing = new Set(pending);
-    const knownPending = Boolean(references) || anchor.metadata.relations.changed_by !== undefined;
+    const knownPending =
+      references?.hasAmendmentGroup || anchor.metadata.relations.changed_by !== undefined;
     sequence = timeline.rows
       .map(({ is_anchor, ...row }, index) => {
         for (const note of [...row.coverage_before, ...row.coverage_after]) notes.add(note);
@@ -123,7 +125,7 @@ export async function listDocumentVersions(
       ...fallback.notes,
     );
     if (later.length > 0) coverage.source = 'website_references_and_eli';
-    if (standalone && references && references.unknownGroups.length === 0)
+    if (standalone && references?.hasAmendmentGroup && references.unknownGroups.length === 0)
       coverage.completeness = 'exact';
   }
   const { rows, page, notices } = graphPage(sequence, input.offset, input.limit);

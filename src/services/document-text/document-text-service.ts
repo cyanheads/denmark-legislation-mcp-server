@@ -12,7 +12,11 @@ import {
   headingKinds,
   type LocatedNode,
 } from './content-tree.js';
-import { normalizeProvisionAddress, parseProvisionAddress } from './provision-address.js';
+import {
+  normalizeProvisionAddress,
+  type ProvisionAddress,
+  parseProvisionAddress,
+} from './provision-address.js';
 
 const pageSize = 12_000;
 const selectorPattern = /^v1:([a-f0-9]{64}):(body(?:\.(?:0|[1-9]\d*))*)$/;
@@ -104,20 +108,25 @@ function outlineSections(tree: ContentTree, nodes: LocatedNode[], provisions: Lo
 export function getOutline(tree: ContentTree, selection: OutlineSelection) {
   const nodes = [...tree.nodes.values()];
   const provisions = nodes.filter((part) => part.addressable && part.node.kind === 'Paragraf');
-  const sections = outlineSections(tree, nodes, provisions);
+  const includeSections =
+    selection.mode === 'sections' || (!selection.section && selection.offset === 0);
+  const sections =
+    includeSections || selection.section ? outlineSections(tree, nodes, provisions) : [];
   const outline = {
     kind: 'lex_dania' as const,
-    sections: sections.map((part) => {
-      const prefix = `${part.path}.`;
-      const nested = provisions.filter((provision) => provision.path.startsWith(prefix));
-      const first = nested[0]?.node.label;
-      const last = nested.at(-1)?.node.label;
-      return {
-        kind: part.node.kind,
-        ...partSummary(tree, part),
-        ...(first && { first_provision: first }),
-        ...(last && { last_provision: last }),
-      };
+    ...(includeSections && {
+      sections: sections.map((part) => {
+        const prefix = `${part.path}.`;
+        const nested = provisions.filter((provision) => provision.path.startsWith(prefix));
+        const first = nested[0]?.node.label;
+        const last = nested.at(-1)?.node.label;
+        return {
+          kind: part.node.kind,
+          ...partSummary(tree, part),
+          ...(first && { first_provision: first }),
+          ...(last && { last_provision: last }),
+        };
+      }),
     }),
     annexes: nodes
       .filter(({ node }) => annexKinds.has(node.kind))
@@ -269,15 +278,44 @@ function matchingListItems(
   });
 }
 
-/** Read one semantic address or return explicit source-order alternatives for an ambiguous address. */
-export function selectAddress(tree: ContentTree, address: string) {
-  const parsed = parseProvisionAddress(address);
-  if (!parsed) {
-    throw validationError('Invalid Danish provision address.', {
-      reason: 'invalid_provision_request',
-    });
+/** Return one fallback for a document without addressable text, even when several addresses are requested. */
+export function readDocumentParts(
+  tree: ContentTree | undefined,
+  provisions: string[] | undefined,
+  requested: string,
+  offset?: number,
+  limit?: number,
+) {
+  const fallback = () =>
+    tree
+      ? selectText(tree, requested, offset, limit)
+      : {
+          kind: 'unavailable' as const,
+          guidance:
+            'Retry later or open the canonical Retsinformation page and available source formats.',
+        };
+  if (!provisions) return [fallback()];
+  const results = [];
+  let emittedFallback = false;
+  for (const address of provisions) {
+    const parsed = parseProvisionAddress(address);
+    if (!parsed) {
+      results.push({
+        kind: 'invalid_address' as const,
+        address,
+        guidance: 'Use dklaw_list_reference with topic provisions for Danish address syntax.',
+      });
+    } else if (tree?.kind === 'lex_dania') {
+      results.push(selectAddress(tree, address, parsed));
+    } else if (!emittedFallback) {
+      results.push(fallback());
+      emittedFallback = true;
+    }
   }
-  if (tree.kind === 'legacy_text') return selectText(tree, 'body');
+  return results;
+}
+
+function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddress) {
   const nodes = [...tree.nodes.values()];
   const mainKind =
     parsed.kind === 'chapter' ? 'Kapitel' : parsed.kind === 'annex' ? 'Bilag' : 'Paragraf';

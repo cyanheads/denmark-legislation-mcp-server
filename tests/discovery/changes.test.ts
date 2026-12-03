@@ -24,63 +24,93 @@ function atomEntry(path: string, date: string, reason: string, title: string) {
   return `<entry><id>${uri}</id><title type="text">${title}</title><link href="${uri}"/><reasonForChange>${reason}</reasonForChange><changeDate>${date}</changeDate></entry>`;
 }
 
-it('pages an old publication window across website pages and preserves the exact count past the end', async () => {
-  const rows = [
-    ...Array.from({ length: 101 }, (_, index) => publication(index + 1)),
-    publication(202, '01/01/2000'),
-  ];
-  const calls = stubHttp(({ pathname, searchParams }) => {
-    expect(pathname).toBe('/api/documentsearch');
-    expect(searchParams.getAll('dt')).toEqual(['10', '30']);
-    expect(searchParams.get('ppm')).toBe('1');
-    const lower = searchParams.get('dl') === '1999-12-31T00:00:00';
-    expect(searchParams.get('dl')).toBe(lower ? '1999-12-31T00:00:00' : '2000-01-01T00:00:00');
-    const source = lower ? rows : rows.slice(-1);
-    const size = Number(searchParams.get('ps'));
-    const offset = Number(searchParams.get('page')) * size;
-    return searchResponse(source.slice(offset, offset + size), source.length, size);
-  });
-  const input = { ...yearEnd, document_types: ['lovh', 'lbk'], medium: 'lta' as const, limit: 2 };
-  const first = await runToolContract(trackChangesTool, input);
-  const after = await runToolContract(trackChangesTool, { ...input, offset: 2, limit: 108 });
-  const past = await runToolContract(trackChangesTool, { ...input, offset: 101 });
-  expect(first.structuredContent).toMatchObject({
-    total: 101,
-    limit: 2,
-    offset: 0,
-    next_offset: 2,
-    coverage: { source: 'website_search', completeness: 'exact', date_basis: 'publication_date' },
-    items: [
-      {
-        eli_path: '/eli/lta/1999/101',
-        date: '1999-12-31',
-        reason: 'published',
-        title: 'Dansk titel 101',
-      },
-      { eli_path: '/eli/lta/1999/100', date: '1999-12-31' },
-    ],
-  });
-  expect(after.structuredContent).toMatchObject({
-    total: 101,
-    limit: 100,
-    next_offset: null,
-    notices: [expect.stringContaining('clamped')],
-  });
-  expect(trackChangesTool.output.parse(after.structuredContent).items).toHaveLength(99);
-  expect(past.structuredContent).toMatchObject({
-    items: [],
-    total: 101,
-    offset: 101,
-    next_offset: null,
-  });
-  for (const result of [first, after, past])
-    expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
-  expect(
-    calls
-      .filter((url) => url.searchParams.get('ps') === '100')
-      .map((url) => url.searchParams.get('page')),
-  ).toEqual(['0', '1', '0']);
-});
+it.each([
+  { label: 'document types', filters: {}, ministryId: null },
+  {
+    label: 'document types, classification and ministry name',
+    filters: { ministry: 'justitsministeriet', classification: 'rules' as const },
+    ministryId: '1',
+  },
+  {
+    label: 'numeric ministry ID',
+    filters: { ministry: 1 },
+    ministryId: '1',
+  },
+])(
+  'pages an old publication window using $label and preserves the count past the end',
+  async ({ filters, ministryId }) => {
+    const rows = [
+      ...Array.from({ length: 101 }, (_, index) => publication(index + 1)),
+      publication(202, '01/01/2000'),
+    ];
+    const calls = stubHttp(({ pathname, searchParams }) => {
+      expect(pathname).toBe('/api/documentsearch');
+      expect(searchParams.getAll('dt')).toEqual(['10', '30']);
+      expect(searchParams.get('ppm')).toBe('1');
+      expect(searchParams.get('r')).toBe(ministryId);
+      const lower = searchParams.get('dl') === '1999-12-31T00:00:00';
+      expect(searchParams.get('dl')).toBe(lower ? '1999-12-31T00:00:00' : '2000-01-01T00:00:00');
+      const source = lower ? rows : rows.slice(-1);
+      const size = Number(searchParams.get('ps'));
+      const offset = Number(searchParams.get('page')) * size;
+      return searchResponse(source.slice(offset, offset + size), source.length, size);
+    });
+    const input = {
+      ...yearEnd,
+      ...filters,
+      document_types: ['lovh', 'lbk'],
+      medium: 'lta' as const,
+      limit: 2,
+    };
+    const first = await runToolContract(trackChangesTool, input);
+    const after = await runToolContract(trackChangesTool, { ...input, offset: 2, limit: 108 });
+    const past = await runToolContract(trackChangesTool, { ...input, offset: 101 });
+    expect(first.structuredContent).toMatchObject({
+      total: 101,
+      limit: 2,
+      offset: 0,
+      next_offset: 2,
+      coverage: { source: 'website_search', completeness: 'exact', date_basis: 'publication_date' },
+      items: [
+        {
+          eli_path: '/eli/lta/1999/101',
+          date: '1999-12-31',
+          reason: 'published',
+          title: 'Dansk titel 101',
+        },
+        { eli_path: '/eli/lta/1999/100', date: '1999-12-31' },
+      ],
+    });
+    expect(after.structuredContent).toMatchObject({
+      total: 101,
+      limit: 100,
+      next_offset: null,
+      notices: [expect.stringContaining('clamped')],
+    });
+    expect(trackChangesTool.output.parse(after.structuredContent).items).toHaveLength(99);
+    expect(past.structuredContent).toMatchObject({
+      items: [],
+      total: 101,
+      offset: 101,
+      next_offset: null,
+    });
+    for (const result of [first, after, past])
+      expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+    if (ministryId) {
+      expect(first.structuredContent).toMatchObject({
+        applied_filters: {
+          ministry: 'Justitsministeriet',
+          ...(filters.classification && { classification: filters.classification }),
+        },
+      });
+    }
+    expect(
+      calls
+        .filter((url) => url.searchParams.get('ps') === '100')
+        .map((url) => url.searchParams.get('page')),
+    ).toEqual(['0', '1', '0']);
+  },
+);
 
 it.each([false, true])('reconciles a drifting count once (persistent: %s)', async (persistent) => {
   let sliceReads = 0;
@@ -114,6 +144,7 @@ it('narrows an old publication window when the equivalent ascending index exceed
     publication(10003, '01/01/2000'),
   ];
   const calls = stubHttp(({ searchParams }) => {
+    expect(searchParams.get('r')).toBe('1');
     const threshold = searchParams.get('dl')?.slice(0, 10) ?? '';
     const size = Number(searchParams.get('ps'));
     const offset = Number(searchParams.get('page')) * size;
@@ -131,6 +162,7 @@ it('narrows an old publication window when the equivalent ascending index exceed
   const result = await runToolContract(trackChangesTool, {
     from: '1999-01-01',
     to: '1999-12-31',
+    ministry: 1,
     limit: 2,
   });
   expect(result.structuredContent).toMatchObject({
@@ -146,6 +178,55 @@ it('narrows an old publication window when the equivalent ascending index exceed
   expect(slices.map((url) => [url.searchParams.get('dl'), url.searchParams.get('page')])).toEqual([
     ['1999-12-30T00:00:00', '0'],
   ]);
+});
+
+it('expands a publication classification to repeated type IDs', async () => {
+  const calls = stubHttp(({ searchParams }) => {
+    expect(searchParams.getAll('dt')).toEqual(['230', '240', '250', '260', '980']);
+    return searchResponse([], 0, 1);
+  });
+  const result = await runToolContract(trackChangesTool, {
+    ...yearEnd,
+    classification: 'decisions',
+  });
+  expect(result.structuredContent).toMatchObject({
+    total: 0,
+    applied_filters: { classification: 'decisions' },
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  expect(calls).toHaveLength(2);
+});
+
+it('returns an exact empty publication window for a disjoint type and classification', async () => {
+  const calls = stubHttp(() => Response.error());
+  const result = await runToolContract(trackChangesTool, {
+    ...yearEnd,
+    document_types: ['lovh'],
+    classification: 'decisions',
+    ministry: '1',
+    offset: 2,
+    limit: 101,
+  });
+  expect(result.structuredContent).toMatchObject({
+    items: [],
+    total: 0,
+    limit: 100,
+    offset: 2,
+    next_offset: null,
+    coverage: { completeness: 'exact' },
+    applied_filters: {
+      ministry: 'Justitsministeriet',
+      classification: 'decisions',
+      document_types: ['lovh'],
+      document_type_ids: [],
+    },
+    notices: [
+      expect.stringContaining('clamped'),
+      expect.stringContaining('remove publication filters'),
+    ],
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  expect(calls).toEqual([]);
 });
 
 it('returns a covered publication window with no rows and avoids a slice read', async () => {
@@ -290,6 +371,24 @@ it.each([
   );
   expect(calls).toEqual([]);
 });
+
+it.each([
+  [{ kind: 'changed', ministry: 1 }, 'selected kind'],
+  [{ kind: 'changed', classification: 'rules' }, 'selected kind'],
+  [{ ministry: 'unknown' }, 'topic ministries'],
+] as const)(
+  'rejects unsupported publication filters before fetching: %j',
+  async (filters, hint) => {
+    const calls = stubHttp(() => Response.error());
+    expectFailure(
+      await runToolContract(trackChangesTool, { ...yearEnd, ...filters }),
+      JsonRpcErrorCode.ValidationError,
+      'invalid_filter',
+      hint,
+    );
+    expect(calls).toEqual([]);
+  },
+);
 
 it('retains the rate limit error when the requested fallback is too old', async () => {
   vi.useFakeTimers();

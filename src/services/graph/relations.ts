@@ -163,15 +163,16 @@ export async function getDocumentRelations(
     rows.push(...classified);
     const fingerprints = new Set<string>();
     for (const row of rows) {
-      if (relation === 'shares_eu_implementation' && row.eli_path === resolved.document.eli_path)
-        continue;
+      const euMembership =
+        relation === 'shares_eu_reference' || relation === 'shares_eu_implementation';
+      if (euMembership && row.eli_path === resolved.document.eli_path) continue;
       if (input.status === 'current' && (relation === 'subordinate' || relation === 'basis_for')) {
         if (row.current_text !== true) {
           if (row.current_text === undefined) unknownStatus = true;
           continue;
         }
       }
-      const key = JSON.stringify([row.eli_path, row.paragraph, row.celex]);
+      const key = JSON.stringify([row.eli_path, euMembership ? row.celex : row.paragraph]);
       if (fingerprints.has(key)) continue;
       fingerprints.add(key);
       all.push(row);

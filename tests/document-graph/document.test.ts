@@ -59,7 +59,7 @@ it('lists main provisions in source order with nested paths and usable selectors
   const outline = result.outline;
   if (outline?.kind !== 'lex_dania' || !outline.provisions)
     throw new Error('Expected a LexDania provision page.');
-  expect(outline.sections.filter(({ kind }) => kind !== 'DokumentIndhold')).toEqual([
+  expect(outline.sections?.filter(({ kind }) => kind !== 'DokumentIndhold')).toEqual([
     expect.objectContaining({ label: 'Afsnit I', first_provision: '§ 2.', last_provision: '§ 3.' }),
     expect.objectContaining({
       label: 'Kapitel 1',
@@ -134,7 +134,7 @@ it('defaults to sections and pages the full or section-scoped provision sequence
       last_provision: '§ 4.',
     }),
   ]);
-  const section = compact.sections.find(({ label }) => label === 'Afsnit I');
+  const section = compact.sections?.find(({ label }) => label === 'Afsnit I');
   if (!section) throw new Error('Expected the parent heading selector.');
   expect(
     output(
@@ -146,18 +146,21 @@ it('defaults to sections and pages the full or section-scoped provision sequence
     [0, '§ 2.', 1],
     [1, '§ 3.', null],
   ] as const) {
-    const page = output(
-      await runToolContract(getDocumentTool, {
-        document: nestedDocument,
-        outline: 'provisions',
-        section_selector: section.selector,
-        offset,
-        limit: 1,
-      }),
-    );
+    const call = await runToolContract(getDocumentTool, {
+      document: nestedDocument,
+      outline: 'provisions',
+      section_selector: section.selector,
+      offset,
+      limit: 1,
+    });
+    const page = getDocumentTool.output.parse(output(call));
+    expect(rendered(call)[0]).toBe(JSON.stringify(call.structuredContent, null, 2));
+    expect(page.outline).not.toHaveProperty('sections');
     expect(page).toMatchObject({
       outline: {
-        ...compact,
+        body_selector: compact.body_selector,
+        annexes: compact.annexes,
+        commencement: compact.commencement,
         provisions: [{ label, headings: ['Afsnit I', 'Kapitel 1'] }],
       },
       offset,
@@ -433,12 +436,22 @@ it('reads the first ten addresses and preserves deferred addresses before valida
   expect(exact).toMatchObject({ has_more: false });
   expect(exact).not.toHaveProperty('remaining_provisions');
   expect(exact).not.toHaveProperty('batch_guidance');
-  expectFailure(
-    await runToolContract(getProvisionsTool, { document, provisions: remaining }),
-    JsonRpcErrorCode.ValidationError,
-    'invalid_provision_request',
-    'topic provisions',
-  );
+  const continued = await runToolContract(getProvisionsTool, {
+    document,
+    provisions: [...remaining, '', '§ mangler'],
+  });
+  expect(output(continued)).toMatchObject({
+    results: [
+      { kind: 'found', address: remaining[0] },
+      ...['§ mangler', '', '§ mangler'].map((address) => ({
+        kind: 'invalid_address',
+        address,
+        guidance: expect.stringContaining('dklaw_list_reference'),
+      })),
+    ],
+    has_more: false,
+  });
+  expect(rendered(continued)[0]).toBe(JSON.stringify(continued.structuredContent, null, 2));
 });
 
 it('preserves a confirmed document miss for an oversized batch', async () => {
@@ -472,6 +485,20 @@ it('keeps legacy outline metadata-only and pins the HTML stream for Unicode cont
   const first = getProvisionsTool.output.parse(
     output(await runToolContract(getProvisionsTool, { document, selector: '  ', limit: 2 })),
   );
+  expect(
+    output(
+      await runToolContract(getProvisionsTool, {
+        document,
+        provisions: ['stk. 2', '§ 1', 'Artikel 6', '§ 2'],
+      }),
+    ),
+  ).toMatchObject({
+    results: [
+      { kind: 'invalid_address', address: 'stk. 2' },
+      { kind: 'legacy_text', text: 'Ø🚲åæ\nKyst' },
+      { kind: 'invalid_address', address: 'Artikel 6' },
+    ],
+  });
   if (!first.found) throw new Error('Expected legacy text.');
   const page = first.results?.[0];
   if (page?.kind !== 'legacy_text') throw new Error('Expected a legacy page.');
@@ -536,7 +563,6 @@ it('rejects mixed modes, unpinned offsets and changed publisher text', async () 
   for (const args of [
     { provisions: ['§ 1'], limit: 5 },
     { offset: 1 },
-    { provisions: ['§ mangler'] },
     { selector: 'v1:invalid:body' },
   ]) {
     expectFailure(

@@ -85,7 +85,7 @@ it('rejects a relation node whose target is outside the publisher ELI namespace'
   );
 });
 
-it.each([true, false, null])(
+it.each([true, false, null, 'empty'] as const)(
   'only projects a corroborated same-act successor (%s)',
   async (isMainLaw) => {
     const original = '/eli/lta/2020/120';
@@ -121,7 +121,9 @@ it.each([true, false, null])(
       ),
       [`/api/document${replacement}`]: websiteDocument(replacementAccession, { id }),
       [`/api/document/${id}/timeline`]:
-        isMainLaw === null ? new Response(null, { status: 403 }) : Response.json(timeline),
+        isMainLaw === null
+          ? new Response(null, { status: 403 })
+          : Response.json(isMainLaw === 'empty' ? [] : timeline),
     });
     const result = getDocumentTool.output.parse(
       output(
@@ -131,9 +133,11 @@ it.each([true, false, null])(
       ),
     );
     expect(result.document?.eli_path).toBe(original);
-    expect(result.metadata?.superseded_by?.eli_path).toBe(isMainLaw ? replacement : undefined);
+    expect(result.metadata?.superseded_by?.eli_path).toBe(
+      isMainLaw === true ? replacement : undefined,
+    );
     expect(result.notices?.some((notice) => notice.includes('could not verify whether'))).toBe(
-      isMainLaw === null,
+      isMainLaw === null || isMainLaw === 'empty',
     );
   },
 );
