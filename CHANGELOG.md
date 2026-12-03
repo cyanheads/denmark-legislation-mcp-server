@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.1](changelog/0.3.x/0.3.1.md) — 2026-12-03
+
+Resolve more Danish citation formats and expose the legal bases and follow-up links for decisions and Ombudsman statements.
+
 ## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-02 · ⚠️ Breaking
 
 Resolve historical Danish law and narrow publication searches.
