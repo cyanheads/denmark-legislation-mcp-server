@@ -8,7 +8,12 @@ import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
 import { relationSchema } from '../eli/metadata.js';
-import { classificationById, documentTypeById } from '../reference/document-types.js';
+import {
+  classificationById,
+  type DocumentTypeReference,
+  documentTypeById,
+  documentTypes,
+} from '../reference/document-types.js';
 import { type RequestContext, readValidatedJson } from '../retsinformation-http/source.js';
 import { invalidWebsite } from './graph-page.js';
 
@@ -58,10 +63,36 @@ const amendmentHeading = 'Senere ændringer til forskriften';
 const followUpHeading = 'Opfølgning / Opfølgning til';
 const decisionLegislationHeading = 'Lovgivning, afgørelsen vedrører';
 const appliedRuleHeading = 'Anvendt retsforskrift';
-const followUpByAnchor = new Map<string, GraphRelation>([
-  ['FOUH', 'followed_up_by'],
-  ['FOUC', 'follows_up'],
-]);
+const followUpNamePrefix = 'Opfølgning til ';
+
+/** Spellings the ELI metadata may use for a type: its own code and its aliases. */
+function anchorCodes(entry: DocumentTypeReference): string[] {
+  return [entry.code, ...entry.aliases]
+    .filter((code): code is string => Boolean(code))
+    .map((code) => code.toUpperCase());
+}
+
+/**
+ * The Ombudsman publishes a follow-up document type next to each of its three
+ * types, named "Opfølgning til <the type it follows>". A follow-up reference
+ * group carries no type of its own, so its direction comes from the anchor
+ * document: the base type is followed up by its follow-up, and the follow-up
+ * follows the base. Read from the type table so a new pair needs no change here.
+ */
+const ombudsmanTypes = documentTypes.filter((type) => type.classification === 'ombudsman');
+const followUpByAnchor = new Map<string, GraphRelation>(
+  ombudsmanTypes
+    .filter((type) => type.name.startsWith(followUpNamePrefix))
+    .flatMap((followUp) => {
+      const followedName = followUp.name.slice(followUpNamePrefix.length).toLowerCase();
+      const followed = ombudsmanTypes.find((type) => type.name.toLowerCase() === followedName);
+      if (!followed) return [];
+      return [
+        ...anchorCodes(followed).map((code) => [code, 'followed_up_by'] as const),
+        ...anchorCodes(followUp).map((code) => [code, 'follows_up'] as const),
+      ];
+    }),
+);
 const byHeader = new Map<string, GraphRelation>([
   ['Konsolideret ved', 'consolidated_by'],
   [amendmentHeading, 'changed_by'],

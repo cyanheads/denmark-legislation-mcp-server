@@ -553,11 +553,19 @@ it('retains website decision bases, later amendments and distinct provision addr
 
 const statement = '/eli/fob/2019/5';
 const followUp = '/eli/fob/2019/0501';
+const inspection = '/eli/fob/2006/745';
+const inspectionFollowUp = '/eli/fob/2006/7451';
+const inquiry = '/eli/fob/2021/12';
+const inquiryFollowUp = '/eli/fob/2021/1201';
 const appliedRule = '/eli/lta/2013/349';
 
 it.each([
   [statement, 'FOUH', followUp, 'FOUC', 'followed_up_by'],
   [followUp, 'FOUC', statement, 'FOUH', 'follows_up'],
+  [inspection, 'ISPH', inspectionFollowUp, 'ISPC', 'followed_up_by'],
+  [inspectionFollowUp, 'ISPC', inspection, 'ISPH', 'follows_up'],
+  [inquiry, 'EDPH', inquiryFollowUp, 'EDPC', 'followed_up_by'],
+  [inquiryFollowUp, 'EDPC', inquiry, 'EDPH', 'follows_up'],
 ] as const)(
   'maps a type-less follow-up target from the verified %s anchor',
   async (doc, code, related, relatedCode, relation) => {
