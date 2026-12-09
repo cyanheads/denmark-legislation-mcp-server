@@ -24,6 +24,7 @@ import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
 const provisionBatchSize = 10;
+const argumentList = new Intl.ListFormat('en', { type: 'conjunction' });
 
 /** Read exact source addresses or page a pinned text selection in Unicode code points. */
 export const getProvisionsTool = tool('dklaw_get_provisions', {
@@ -39,7 +40,13 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
         'Follow verified consolidation links or retain the cited revision. Defaults to current.',
       ),
     provisions: z
-      .array(z.string().describe('Danish § address, Kapitel number, or Bilag number.'))
+      .array(
+        z
+          .string()
+          .describe(
+            'Danish § address or §§ range, Kapitel number, or Bilag number or letter. Labels copied from dklaw_get_document outlines are accepted.',
+          ),
+      )
       .min(1)
       .optional()
       .describe(
@@ -57,13 +64,13 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       .nonnegative()
       .optional()
       .describe(
-        'Zero-based Unicode code point offset, default zero. Use a versioned selector for nonzero offsets.',
+        'Selector mode only. Zero-based Unicode code point offset, default zero. Use a versioned selector for nonzero offsets.',
       ),
     limit: z
       .int()
       .positive()
       .optional()
-      .describe('Maximum Unicode code points in a selector page, default 12000.'),
+      .describe('Selector mode only. Maximum Unicode code points in a page, default 12000.'),
   }),
   output: getProvisionsResult,
   errors: [
@@ -112,10 +119,21 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     const provisions = input.provisions?.slice(0, provisionBatchSize);
     const remaining = input.provisions?.slice(provisionBatchSize);
     if (provisions) {
-      if (selector || offset !== undefined || limit !== undefined) {
+      const supplied = [
+        ...(selector ? ['selector'] : []),
+        ...(offset !== undefined ? ['offset'] : []),
+        ...(limit !== undefined ? ['limit'] : []),
+      ];
+      if (supplied.length > 0) {
+        const names = argumentList.format(supplied);
         throw ctx.fail(
           'invalid_provision_request',
-          'Use either provisions or selector pagination.',
+          `The provisions argument cannot be combined with ${names}.`,
+          {
+            recovery: {
+              hint: `Remove ${names} to read the addresses in provisions, or omit provisions to read a selector page.`,
+            },
+          },
         );
       }
     } else {

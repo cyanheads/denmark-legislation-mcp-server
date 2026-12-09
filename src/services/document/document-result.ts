@@ -12,7 +12,9 @@ import { resolutionMissSchema, resolutionSuccessSchema } from '../eli/resolve.js
 export const documentInput = z
   .string()
   .refine((value) => Boolean(value.trim()), 'Document must not be blank.')
-  .describe('ELI URL or path, accession number, dated Danish citation, or exact popular title.');
+  .describe(
+    'ELI URL or path, accession number, dated Danish citation, Ombudsman citation such as FOU nr 2026.2, or exact popular title.',
+  );
 export const documentVersion = z.enum(['as_given', 'current']);
 
 const optionalText = (description: string) => z.string().optional().describe(description);
@@ -62,6 +64,15 @@ const part = z
     characters: count('Normalized Unicode code points in the text.'),
   })
   .describe('One selectable source text section.');
+const addressPart = part
+  .extend({
+    label: z
+      .string()
+      .describe(
+        'Address that reads this part with dklaw_get_provisions, the heading path of an ambiguous candidate, or the source label where no address reaches the part.',
+      ),
+  })
+  .describe('One selectable part of a long or ambiguous address.');
 const legacyKind = z.literal('legacy_text').describe('A website HTML body stream.');
 const unavailable = z
   .object({
@@ -105,6 +116,12 @@ const outline = z.discriminatedUnion('kind', [
     .describe('Outline of a structured LexDania revision.'),
   z.object({ kind: legacyKind, guidance }).describe('Legacy document with body-stream guidance.'),
   unavailable,
+  z
+    .object({
+      kind: z.literal('none').describe('The outline was omitted at the caller’s request.'),
+      guidance,
+    })
+    .describe('Omitted outline with how to request one.'),
 ]);
 
 const historyGroup = z
@@ -170,16 +187,22 @@ export const getDocumentResult = flatResult(
       .array(
         z
           .object({
-            relation: relationSchema.describe('Document relation predicate.'),
-            count: count('Distinct canonical target references for this predicate.'),
-            source: z.literal('eli_jsonld').describe('Count provenance.'),
+            relation: relationSchema.describe(
+              'Relation dklaw_get_relations lists the counted targets under.',
+            ),
+            count: count('Distinct ELI JSON-LD targets listed under this relation.'),
+            source: z
+              .literal('eli_jsonld')
+              .describe('Count provenance: targets from the ELI JSON-LD graph.'),
             tool: z
               .enum(['dklaw_get_relations', 'dklaw_list_versions'])
               .describe('Tool used to inspect the referenced records.'),
           })
-          .describe('Distinct targets counted for one graph predicate.'),
+          .describe('Distinct ELI targets counted for one relation.'),
       )
-      .describe('Counts of relations present in the source graph.'),
+      .describe(
+        'Counts of the ELI JSON-LD relation targets, grouped as dklaw_get_relations groups them: basis_for excludes targets a website group lists as subordinate, decision, or ombudsman. dklaw_get_relations can add rows only the website lists, such as one row per cited provision.',
+      ),
     bill_history: z
       .object({
         groups: z
@@ -283,7 +306,17 @@ const result = z
           .describe('The address has multiple candidates or a long selection.'),
         address,
         ...part.shape,
-        parts: z.array(part).describe('Selectable parts in source order.'),
+        label: z
+          .string()
+          .describe(
+            'The address in normalized form, or the source label of a chapter, annex or §§ range.',
+          ),
+        title: optionalText('Title of the selected chapter or section, where present.'),
+        parts: z
+          .array(addressPart)
+          .describe(
+            'Parts in source order: a long chapter lists its provisions, a long section its subsections or numbered changes, and an ambiguous address its candidates.',
+          ),
       })
       .describe('Selectable parts for a long or ambiguous address.'),
     z

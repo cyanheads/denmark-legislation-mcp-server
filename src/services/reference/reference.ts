@@ -54,18 +54,31 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'exact_date_eli',
     grammar:
-      'Use /eli/regel/{type}/{YYYY}/{MM}/{DD}/{number} with lov, lbk, bek, cir, or and. The date is the signing date.',
-    examples: ['/eli/regel/lov/2018/05/23/502', '/eli/regel/lbk/2024/03/08/289'],
+      'Use /eli/regel/{type}/{YYYY}/{MM}/{DD}/{number} for rules and /eli/afgoerelse/{type}/{YYYY}/{MM}/{DD}/{number} for decisions. Rule types are lov, lbk, bek, cir, and and, which each cover related types, and lovh, lovc, lbkh, bekh, bekc, beki, andh, andc, andi, cirh, cir1h, circ, cir1c, angi, abk, abr, vej, skr, cis, bki, fin, ltb, and dskh. Decision types are ken, afg, udt, and dom. Month and day can omit the leading zero. The date is the signing date.',
+    examples: [
+      '/eli/regel/lov/2018/05/23/502',
+      '/eli/regel/lbk/2024/03/08/289',
+      '/eli/regel/lovh/2015/5/4/573',
+      '/eli/afgoerelse/ken/2026/11/17/10354',
+    ],
   },
   {
     form: 'danish_citation',
     grammar:
-      'Send a type, number, and signing date. Supported types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, and and or anordning. Use a Danish month name, D/M/YYYY, D.M.YYYY, or YYYY-MM-DD. With slashes or dots, either day or month can have a leading zero. Add a terminal § address to retrieve a reusable provision address.',
+      'Send a type, number, and signing date. Rule types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, CIR1H, CIR1Æ, and or anordning, ABK or anordningsbekendtgørelse, CIS or cirkulæreskrivelse, VEJ or vejledning, SKR or skrivelse, ANG, ÅBR, BKI, FIN, LTB, and DSK. Decision types are KEN, AFG, UDT, and DOM. Use a Danish month name, D/M/YYYY, D.M.YYYY, or YYYY-MM-DD. With slashes or dots, either day or month can have a leading zero. Add a terminal § address to retrieve a reusable provision address.',
     examples: [
       'lov nr. 502 af 23. maj 2018',
       'LBK nr 289 af 08/03/2024',
       'LBK nr 289 af 8.3.2024 § 1',
+      'VEJ nr 9538 af 02/07/2018',
+      'KEN nr 10354 af 17/11/2026',
     ],
+  },
+  {
+    form: 'ombudsman_citation',
+    grammar:
+      'Send FOU for opinions, ISP for inspections, or EDP for own-initiative inquiries, followed by nr and the number as printed, {YYYY}.{number}, keeping its leading zeroes. It resolves to /eli/fob/{YYYY}/{number} only when that document has the cited type, follow-ups included.',
+    examples: ['FOU nr 2026.2', 'ISP nr 2012.0330', 'EDP nr 2008.507'],
   },
   {
     form: 'popular_title',
@@ -101,19 +114,26 @@ const provisions: z.infer<typeof grammarSchema>[] = [
   {
     form: 'section',
     grammar:
-      'Start with § and a section number, optionally with a letter. Narrow in this order with stk. (subsection), nr. (item), and litra (letter).',
-    examples: ['§ 1', '§ 1 a', '§ 4, stk. 2, nr. 1, litra a'],
+      'Start with § and a section number, optionally with a letter. Narrow in this order with stk. (subsection), nr. (item), and litra (letter). A terminal period, as in outline labels, is ignored. A section the source publishes only inside a repealed §§ range returns that range.',
+    examples: ['§ 1', '§ 1 a', '§ 21 b.', '§ 4, stk. 2, nr. 1, litra a'],
+  },
+  {
+    form: 'section_range',
+    grammar:
+      'Start with §§ and the first and last sections of a range the source publishes as one element, usually repealed sections. Either bound can have a letter.',
+    examples: ['§§ 166-167', '§§ 745-745 b.'],
   },
   {
     form: 'chapter',
     grammar:
-      'Send Kapitel followed by its label. If several chapters share the label, use the exact outline selector supplied by dklaw_get_document.',
-    examples: ['Kapitel 3'],
+      'Send Kapitel followed by its number, optionally with a letter, or by its Roman numeral or single letter. If several chapters share the label, use the exact outline selector supplied by dklaw_get_document.',
+    examples: ['Kapitel 3', 'Kapitel 3 a'],
   },
   {
     form: 'annex',
-    grammar: 'Send Bilag followed by the annex label, or copy an exact outline selector.',
-    examples: ['Bilag 1'],
+    grammar:
+      'Send Bilag followed by its number, optionally with a letter, or by its Roman numeral or single letter. You can also copy an exact outline selector.',
+    examples: ['Bilag 1', 'Bilag A'],
   },
   {
     form: 'selector',

@@ -9,8 +9,9 @@ import { parseDanishDate } from '../eli/calendar.js';
 import { consolidationLineage } from '../eli/consolidation-lineage.js';
 import type { Eli } from '../eli/document-summary.js';
 import { parseAccession, parseEli } from '../eli/identifier.js';
-import { type EliMetadata, metadata, relationSchema } from '../eli/metadata.js';
+import { type EliMetadata, metadata, type Relation, relationSchema } from '../eli/metadata.js';
 import type { ResolvedDocument } from '../eli/resolve.js';
+import { eliTargetCounts, relationGroups, relationMembership } from '../graph/relations.js';
 import { documentTypeById } from '../reference/document-types.js';
 import { historicalCauseLabel } from '../reference/reference.js';
 import type { RequestContext } from '../retsinformation-http/source.js';
@@ -128,24 +129,71 @@ export async function optionalSuccessor(
   }
 }
 
-/** Keep graph link counts independent of website group membership or expansion. */
-export function relationCounts(graph: EliMetadata) {
-  return relationSchema.options.flatMap((relation) => {
-    const links = graph.relations[relation];
-    if (!links?.length) return [];
-    const tool =
-      relation === 'consolidates' || relation === 'consolidated_by'
-        ? ('dklaw_list_versions' as const)
-        : ('dklaw_get_relations' as const);
-    return [
-      {
-        relation,
-        count: new Set(links.map((link) => link.eli_path)).size,
-        source: 'eli_jsonld' as const,
-        tool,
-      },
-    ];
-  });
+const referencesBudgetMs = 10_000;
+const ungroupedNotice =
+  'Relation counts follow the ELI predicates because the website reference groups were unavailable, so basis_for can include rules and decisions that dklaw_get_relations lists as subordinate, decision, or ombudsman.';
+
+function countEntries(counts: Map<Relation, number>) {
+  return [...counts].flatMap(([relation, count]) =>
+    count === 0
+      ? []
+      : [
+          {
+            relation,
+            count,
+            source: 'eli_jsonld' as const,
+            tool:
+              relation === 'consolidates' || relation === 'consolidated_by'
+                ? ('dklaw_list_versions' as const)
+                : ('dklaw_get_relations' as const),
+          },
+        ],
+  );
+}
+
+/**
+ * Count the distinct ELI targets under the relation dklaw_get_relations lists each in. Website
+ * groups move only `basis_for` targets, so their one cached read runs only when the graph has
+ * some. Any failure of that bounded read other than the caller's cancellation, or an unknown
+ * website ID, keeps the per-predicate counts with a notice.
+ */
+export async function relationCounts(
+  graph: EliMetadata,
+  websiteId: number | undefined,
+  request: RequestContext,
+) {
+  const ungrouped = () =>
+    countEntries(
+      new Map(
+        relationSchema.options.map((relation) => [
+          relation,
+          new Set((graph.relations[relation] ?? []).map(({ eli_path }) => eli_path)).size,
+        ]),
+      ),
+    );
+  if (!graph.relations.basis_for?.length) return { relation_counts: ungrouped(), notices: [] };
+  const deadlineAtMs = Math.min(Date.now() + referencesBudgetMs, request.deadlineAtMs - 500);
+  const remainingMs = deadlineAtMs - Date.now();
+  if (websiteId !== undefined && remainingMs > 0) {
+    const budget = new AbortController();
+    const timer = setTimeout(() => budget.abort(), remainingMs);
+    try {
+      const website = await relationGroups(graph, websiteId, {
+        signal: AbortSignal.any([request.signal, budget.signal]),
+        deadlineAtMs,
+      });
+      if (website) {
+        const membership = relationMembership(graph.document, graph, website);
+        return { relation_counts: countEntries(eliTargetCounts(graph, membership)), notices: [] };
+      }
+    } catch (error) {
+      request.signal.throwIfAborted();
+      if (!budget.signal.aborted && !isOptionalDocumentFailure(error, request)) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { relation_counts: ungrouped(), notices: [ungroupedNotice] };
 }
 
 /** Merge exact identified XML amendments with graph references without guessing ELI identities. */

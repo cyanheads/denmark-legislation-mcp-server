@@ -4,7 +4,7 @@ description: Use dklaw_* tools to trace a Danish citation to the right revision 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.1.1"
 ---
 
 ## Scope
@@ -25,11 +25,11 @@ Retsinformation is keyless and covers Danish legislation, administrative decisio
 
 ## Core chain
 
-Resolve a dated citation with `dklaw_lookup_citation`. For a subject search, use Danish terms in `dklaw_search_documents`. Spaces match any term. Join terms with `AND` to narrow the search. Use the exact popular title path when you know the publisher’s name. If several documents share that title, search by the exact title and select the type and date that fit. Include historical results when trying to recover an older edition.
+Resolve a dated citation, or an Ombudsman citation such as `FOU nr 2026.2`, with `dklaw_lookup_citation`. For a subject search, use Danish terms in `dklaw_search_documents`. Spaces match any term. Join terms with `AND` to narrow the search. Use the exact popular title path when you know the publisher’s name. If several documents share that title, search by the exact title and select the type and date that fit. Include historical results when trying to recover an older edition.
 
-For a known provision, send its address to `dklaw_get_provisions` on the intended revision. For an ambiguous chapter, annex, or other part, get the outline and copy the selector for the matching heading. For an oversized result, read its returned selector in pages. Continue with the returned selector, canonical ELI, `as_given`, and next offset. If the selector changes, fetch a fresh outline or first body page before resuming. For legacy HTML, page the body and locate the provision in that text.
+For a known provision, send its address to `dklaw_get_provisions` on the intended revision. For an ambiguous chapter, annex, or other part, get the outline and copy the selector for the matching heading. For an oversized result, send a part label from its outline back as an address, or read its returned selector in pages. Read an amending act by `§ N` and `§ N, nr. M`. Continue with the returned selector, canonical ELI, `as_given`, and next offset. If the selector changes, fetch a fresh outline or first body page before resuming. For legacy HTML, page the body and locate the provision in that text.
 
 ## Workflows
 
-- **Trace amendments or parliamentary history.** Use `dklaw_list_versions` for a principal act or consolidation. If it returns targets for an amending act, select the affected principal instrument and trace that chain. Use `dklaw_get_relations` for linked commencement instruments and subordinate rules. If typed grouping is partial, inspect the available `basis_for` links and verify the target’s role from its metadata and text. For a bill, request parliamentary history in `dklaw_get_document` and follow the source links for its individual steps.
+- **Trace amendments or parliamentary history.** Use `dklaw_list_versions` for a principal act or consolidation. If it returns targets for an amending act, select the affected principal instrument and trace that chain. Use `dklaw_get_relations` for linked commencement instruments and subordinate rules. If typed grouping is partial, inspect the available `basis_for` links and verify the target’s role from its metadata and text. For a bill, request parliamentary history in `dklaw_get_document`, with `outline: "none"` when the outline is not needed, and follow the source links for its individual steps.
 - **Track a date window.** Use the published mode of `dklaw_track_changes` for Copenhagen publication dates. To monitor one ministry over a closed window, supply its name or vocabulary ID on each page. The changed mode reports each document’s latest change within the available feed snapshot. A harvest fallback reports by window end. Check the date basis, covered dates and reason filters before comparing totals or treating an empty page as evidence of no change.

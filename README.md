@@ -40,7 +40,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 | `dklaw_get_document` | Fetch a document's metadata, source links, pending amendments, and outline with text selectors |
 | `dklaw_list_versions` | Trace a law through its consolidations, or list an executive order's amendments |
 | `dklaw_get_relations` | Follow amendment, consolidation, subordinate-rule, decision, Ombudsman, and commencement links |
-| `dklaw_lookup_citation` | Resolve dated citations, ELIs, accession numbers, and exact popular titles, up to 25 at a time |
+| `dklaw_lookup_citation` | Resolve dated citations, Ombudsman citations, ELIs, accession numbers, and exact popular titles, up to 25 at a time |
 | `dklaw_track_changes` | List new publications or source-reported changes over a date window |
 | `dklaw_list_reference` | Look up document types, ministries, media, identifier and address syntax, status codes, change reasons, and coverage |
 
@@ -59,7 +59,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_provisions` <sub>tool</sub>
 
 - `document` plus `version`, default `current`, which follows verified consolidation links to the terminal consolidation; `as_given` keeps the cited revision
-- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Malformed addresses return an `invalid_address` row with the original input and guidance. Valid addresses return `found`, `not_found`, or `outline` (a long or ambiguous match, with selectors); a legacy HTML document returns its body as one `legacy_text` page
+- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Malformed addresses return an `invalid_address` row with the original input and guidance. Labels copied from an outline are accepted (`§ 21 b.`, `Kapitel 3 a`, `Bilag A`, `§§ 166-167.`), and a section the publisher lists only inside a repealed range returns that range. In an amending act, `§ 1, nr. 3` names a numbered change. Valid addresses return `found`, `not_found`, or `outline` (a long or ambiguous match whose `parts` each carry a `selector`, and a `label` that is the address reading the part where one does, else a candidate's heading path or the source label); a legacy HTML document returns its body as one `legacy_text` page
 - Selector mode: `selector` (default `body`) with `offset` and `limit` in Unicode code points (default 12,000). Continue with the returned selector, the canonical ELI as `document`, `version: "as_given"`, and `page.next_offset`; a selector from a changed revision fails as `selector_changed`
 
 ---
@@ -67,7 +67,8 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_document` <sub>tool</sub>
 
 - `document` plus `version`, default `as_given` (the opposite of `dklaw_get_provisions`); `current` follows verified consolidation links. `include: ["bill_history"]` adds the parliamentary history and the publisher's historical cause
-- Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, or `unavailable`. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`. Keep the first unscoped page for its `outline.sections`. Scoped and continuation pages omit that field. Continue on the same document and revision with `next_offset`.
+- Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, `unavailable`, or `none`. Request `outline: "none"` to omit it. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`; `section_selector`, `offset`, and `limit` apply only there. Keep the first unscoped page for its `outline.sections`. Scoped and continuation pages omit that field. Continue on the same document and revision with `next_offset`.
+- `relation_counts` count the ELI link targets under the groups `dklaw_get_relations` lists them in; that tool can add rows only the website lists, such as one per cited provision.
 
 ---
 
@@ -81,14 +82,14 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_relations` <sub>tool</sub>
 
 - `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, `publication_exemption_reference`, `shares_eu_reference`, `follows_up` or `followed_up_by`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
-- A decision or Ombudsman record’s `based_on` row includes `provisions` when the publisher identifies the §§ it concerns. Follow `followed_up_by` from an Ombudsman opinion to its follow-up, or `follows_up` to return to the opinion.
+- A decision or Ombudsman record’s `based_on` row includes `provisions` listing every § address the publisher’s legal-basis short name cites, including `jf.` cross-references and each listed subsection or number; a sentence qualifier (`pkt.`) is cut back to its subsection. Follow `followed_up_by` from an Ombudsman opinion, inspection case, or own-initiative inquiry to its follow-up, or `follows_up` to return.
 - `status` `current` (default) keeps only current subordinate rules and `basis_for` links; `all` adds historical and unclassified ones. Rows carry `relation`, the amending `paragraph` where reported, and their `source`; `coverage.completeness` turns `partial` when a typed group can't be established, with `relation: "basis_for"` as the fallback
 
 ---
 
 ### `dklaw_lookup_citation` <sub>tool</sub>
 
-- `citations`: ELI paths or URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
+- `citations`: ELI paths or URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1` or `VEJ nr 9538 af 02/07/2018`, Ombudsman citations such as `FOU nr 2026.2`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
 - Exact popular titles resolve current editions first. A title found only in historical records resolves to its edition or returns candidates if several match.
 - Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a trailing `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
 

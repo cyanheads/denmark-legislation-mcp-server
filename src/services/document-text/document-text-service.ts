@@ -7,12 +7,15 @@ import { conflict, validationError } from '@cyanheads/mcp-ts-core/errors';
 import { graphPage } from '../graph/graph-page.js';
 import {
   annexKinds,
+  type ContentNode,
   type ContentTree,
   commencementKinds,
   headingKinds,
+  isMainProvision,
   type LocatedNode,
 } from './content-tree.js';
 import {
+  matchAddress,
   normalizeProvisionAddress,
   type ProvisionAddress,
   parseProvisionAddress,
@@ -42,9 +45,14 @@ function childrenOf(tree: ContentTree, part: LocatedNode): LocatedNode[] {
     });
 }
 
-function partSummary(tree: ContentTree, { node, path, start, end }: LocatedNode) {
+/** Summarize a part under its source label, or under the address that reads it when given. */
+function partSummary(
+  tree: ContentTree,
+  { node, path, start, end }: LocatedNode,
+  address?: string | null,
+) {
   return {
-    label: node.label ?? node.title ?? node.kind,
+    label: address || (node.label ?? node.title ?? node.kind),
     ...(node.title && { title: node.title }),
     selector: selector(tree, path),
     characters: end - start,
@@ -71,13 +79,7 @@ function outlineSections(tree: ContentTree, nodes: LocatedNode[], provisions: Lo
     nodes.filter((part) => headingKinds.has(part.node.kind) && part.addressable),
   );
   if (provisions.length === 0) {
-    const groups = new Set([
-      'TekstGruppe',
-      'AendringCentreretParagraf',
-      'Bemaerkninger',
-      'Indledning',
-      'Rykningsklausul',
-    ]);
+    const groups = new Set(['TekstGruppe', 'Bemaerkninger', 'Indledning', 'Rykningsklausul']);
     for (const part of nodes) {
       if (groups.has(part.node.kind)) sections.add(part);
     }
@@ -101,13 +103,22 @@ function outlineSections(tree: ContentTree, nodes: LocatedNode[], provisions: Lo
       if (path === 'body' && container) sections.add(container);
     }
   }
+  // A bill's remarks hold no provisions, so no provision row reaches them.
+  for (const part of nodes) {
+    const { kind } = part.node;
+    if (kind === 'Bemaerkninger') sections.add(part);
+    else if (kind === 'TekstGruppe') {
+      const parent = tree.nodes.get(part.path.slice(0, part.path.lastIndexOf('.')));
+      if (parent?.node.kind === 'BemaerkningIndhold') sections.add(part);
+    }
+  }
   return nodes.filter((part) => sections.has(part));
 }
 
 /** Summarize source sections and build provision rows only for the requested page. */
 export function getOutline(tree: ContentTree, selection: OutlineSelection) {
   const nodes = [...tree.nodes.values()];
-  const provisions = nodes.filter((part) => part.addressable && part.node.kind === 'Paragraf');
+  const provisions = nodes.filter(isMainProvision);
   const includeSections =
     selection.mode === 'sections' || (!selection.section && selection.offset === 0);
   const sections =
@@ -174,14 +185,21 @@ export function getOutline(tree: ContentTree, selection: OutlineSelection) {
 /** Validate caller selectors without interpreting them as URLs or file paths. */
 export function validateTextSelector(value: string, offset: number): void {
   if ((value === 'body' && offset === 0) || selectorPattern.test(value)) return;
-  throw validationError(
-    value === 'body'
-      ? 'Use the versioned selector to continue paging.'
-      : 'Invalid document text selector.',
-    {
-      reason: 'invalid_provision_request',
-    },
-  );
+  if (value === 'body') {
+    throw validationError(
+      'The offset argument needs the versioned selector from an earlier page.',
+      {
+        reason: 'invalid_provision_request',
+        recovery: {
+          hint: 'Omit offset to read the first page, then send its results[0].selector as selector and page.next_offset as offset, with the canonical ELI as document and version as_given.',
+        },
+      },
+      { literals: ['results[0].selector', 'page.next_offset'] },
+    );
+  }
+  throw validationError('Invalid document text selector.', {
+    reason: 'invalid_provision_request',
+  });
 }
 
 function associated<T>(
@@ -258,6 +276,27 @@ export function selectText(tree: ContentTree, requested: string, offset = 0, lim
   };
 }
 
+/** A list item's number or letter without its punctuation: `3.` and `3)` read as `3`. */
+function listMark(node: ContentNode) {
+  return node.label
+    ?.trim()
+    .replace(/[.)]+$/, '')
+    .toLowerCase();
+}
+
+/** The numbered changes (`1.`, `2.`, …) of an amending section, or of a subsection that holds them. */
+function changesOf(tree: ContentTree, part: LocatedNode) {
+  return childrenOf(tree, part).filter(({ node }) => node.kind === 'AendringsNummer');
+}
+
+/** `nr.` names a numbered change where the unit holds changes, else a numbered list item. */
+function numberedItems(tree: ContentTree, enclosing: LocatedNode, value: string) {
+  const changes = changesOf(tree, enclosing);
+  return changes.length
+    ? changes.filter(({ node }) => listMark(node) === value)
+    : matchingListItems(tree, enclosing, value, 'number');
+}
+
 function matchingListItems(
   tree: ContentTree,
   enclosing: LocatedNode,
@@ -267,10 +306,7 @@ function matchingListItems(
   const prefix = `${enclosing.path}.`;
   return [...tree.nodes.values()].filter(({ node, path, addressable }) => {
     if (!addressable || node.kind !== 'Indentatio' || !path.startsWith(prefix)) return false;
-    const mark = node.label
-      ?.trim()
-      .replace(/[.)]+$/, '')
-      .toLowerCase();
+    const mark = listMark(node);
     if (mark !== value) return false;
     if (node.listStyle === 'Nummer') return type === 'number';
     if (node.listStyle === 'Litra') return type === 'letter';
@@ -315,32 +351,77 @@ export function readDocumentParts(
   return results;
 }
 
+/** The address that reads a main provision, from its label or else its `localId`. */
+function provisionAddress({ label, localId }: ContentNode) {
+  return (
+    (label && normalizeProvisionAddress(label)) ||
+    (localId && normalizeProvisionAddress(`§ ${localId}`))
+  );
+}
+
+const labelKinds = new Set(['Explicatus', 'Rubrica']);
+
+/**
+ * Parts of an oversized match, each labelled with the address that reads it: a chapter's
+ * provisions, an amending section's numbered changes, or a section's subsections by position.
+ * Other content keeps its source label, and the label and title elements are left out.
+ */
+function oversizedParts(
+  tree: ContentTree,
+  nodes: LocatedNode[],
+  match: LocatedNode,
+  label: string,
+) {
+  const prefix = `${match.path}.`;
+  const provisions =
+    match.node.kind === 'Kapitel'
+      ? nodes.filter((part) => isMainProvision(part) && part.path.startsWith(prefix))
+      : [];
+  if (provisions.length) {
+    return provisions.map((part) => partSummary(tree, part, provisionAddress(part.node)));
+  }
+  const changes = changesOf(tree, match);
+  if (changes.length) {
+    return changes.map((part) =>
+      partSummary(tree, part, normalizeProvisionAddress(`${label}, nr. ${listMark(part.node)}`)),
+    );
+  }
+  const children = childrenOf(tree, match);
+  const paragraphs = children.filter(({ node }) => node.kind === 'Stk');
+  if (paragraphs.length) {
+    return paragraphs.map((part, index) =>
+      partSummary(tree, part, normalizeProvisionAddress(`${label}, stk. ${index + 1}`)),
+    );
+  }
+  const content = children.filter(
+    ({ node, start, end }) => end > start && !labelKinds.has(node.kind),
+  );
+  return (content.length ? content : [match]).map((part) => partSummary(tree, part));
+}
+
 function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddress) {
   const nodes = [...tree.nodes.values()];
-  const mainKind =
-    parsed.kind === 'chapter' ? 'Kapitel' : parsed.kind === 'annex' ? 'Bilag' : 'Paragraf';
-  let matches = nodes.filter(({ node, addressable }) => {
-    if (
-      parsed.kind === 'annex' ? !annexKinds.has(node.kind) : node.kind !== mainKind || !addressable
-    )
-      return false;
-    const sourceId = node.localId?.replace(/\s/g, '').toLowerCase();
-    if (sourceId) return sourceId === parsed.id;
-    return node.label
-      ? parseProvisionAddress(node.label.replace(/\.$/, ''))?.id === parsed.id
-      : false;
+  let matches = nodes.filter((part) => {
+    const eligible =
+      parsed.kind === 'chapter'
+        ? part.node.kind === 'Kapitel' && part.addressable
+        : parsed.kind === 'annex'
+          ? annexKinds.has(part.node.kind)
+          : isMainProvision(part);
+    return eligible && matchAddress(parsed, part.node) !== null;
   });
   if (parsed.kind === 'provision') {
     const { subsection, number, letter } = parsed;
     if (subsection || number || letter) {
       matches = matches.flatMap((part) => {
+        // An amending section numbers its changes directly, with no stk. above them.
+        if (!subsection && number && changesOf(tree, part).length) return [part];
         const paragraphs = childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk');
         const chosen = paragraphs[Number(subsection ?? '1') - 1];
         return chosen ? [chosen] : [];
       });
     }
-    if (number)
-      matches = matches.flatMap((part) => matchingListItems(tree, part, number, 'number'));
+    if (number) matches = matches.flatMap((part) => numberedItems(tree, part, number));
     if (letter)
       matches = matches.flatMap((part) => matchingListItems(tree, part, letter, 'letter'));
   }
@@ -348,7 +429,7 @@ function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddr
   if (!match) return { kind: 'not_found' as const, address, guidance: missingAddressGuidance };
   const summary = partSummary(tree, match);
   const label =
-    parsed.kind === 'provision'
+    parsed.kind === 'provision' && matchAddress(parsed, match.node) !== 'range'
       ? (normalizeProvisionAddress(address) ?? summary.label)
       : summary.label;
   if (matches.length > 1) {
@@ -366,14 +447,14 @@ function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddr
     };
   }
   if (summary.characters > pageSize) {
-    const parts = childrenOf(tree, match).filter(({ start, end }) => end > start);
     return {
       kind: 'outline' as const,
       address,
       label,
+      ...(summary.title && { title: summary.title }),
       selector: summary.selector,
       characters: summary.characters,
-      parts: (parts.length ? parts : [match]).map((part) => partSummary(tree, part)),
+      parts: oversizedParts(tree, nodes, match, label),
     };
   }
   return {

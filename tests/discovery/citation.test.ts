@@ -1,11 +1,13 @@
 /** @fileoverview Citation batch contract and ELI successor traversal. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
+import { parseIdentifier } from '@/services/eli/identifier.js';
+import { parseCitation } from '@/services/eli/resolve.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
 import {
@@ -749,3 +751,378 @@ it.each([{ citations: [] }, { citations: ['  '] }])(
     expect(calls).toEqual([]);
   },
 );
+
+describe('rule, decision, and Ombudsman short-name citations', () => {
+  /** Alias response carrying the identity fields a dated citation is verified against. */
+  function aliasGraph(path: string, code: string, number: string, signed: string) {
+    return Response.json([
+      {
+        '@id': origin + path,
+        '@type': [`${ontology}LegalResource`],
+        [`${ontology}type_document`]: [
+          { '@id': `${origin}/eli/resource/authority/type_document#${code}` },
+        ],
+        [`${ontology}date_document`]: [{ '@value': `${signed} 00:00:00` }],
+        [`${ontology}number`]: [{ '@value': number }],
+      },
+    ]);
+  }
+  const missing = () => new Response(null, { status: 404 });
+  const dated = (path: string, typeCodes: string[]) => ({ kind: 'dated', path, typeCodes });
+  const ombudsman = (path: string, typeCodes: string[]) => ({ kind: 'ombudsman', path, typeCodes });
+  const opinion = ['FOUH', 'FOUC'];
+
+  it.each([
+    'Vejledning til lægerne om medicinsk cannabis',
+    'Vejledning om forsyning med teknisk vand',
+    'Vejledning om genopretningsplaner for pengeinstitutter,',
+    'Skrivelse om bortfald af vejledning',
+    'Finansloven',
+    'Dom',
+  ])('keeps the popular title %s on the title path', (title) => {
+    expect(parseIdentifier(title)).toEqual({ kind: 'title', title });
+  });
+
+  it.each([
+    [
+      'lov nr. 502 af 23. maj 2018',
+      dated('/eli/regel/lov/2018/05/23/502', ['LOVH', 'LOVC', 'LBKH']),
+    ],
+    ['LBK nr 289 af 8.3.2024', dated('/eli/regel/lbk/2024/03/08/289', ['LBKH'])],
+    [
+      'bekendtgørelse nr. 1 af 2. januar 2020',
+      dated('/eli/regel/bek/2020/01/02/1', ['BEKH', 'BEKI', 'BEKC']),
+    ],
+    [
+      'cirkulære nr. 9 af 1/1/2020',
+      dated('/eli/regel/cir/2020/01/01/9', ['CIR1H', 'CIRH', 'CIR1C', 'CIRC']),
+    ],
+    [
+      'anordning nr. 1027 af 24/09/2014',
+      dated('/eli/regel/and/2014/09/24/1027', ['ANDH', 'ANDC', 'ANDI']),
+    ],
+    ['/eli/regel/lbk/2024/03/08/289', dated('/eli/regel/lbk/2024/03/08/289', ['LBKH'])],
+    [
+      'CIR nr 9090 af 12/02/2016',
+      dated('/eli/regel/cir/2016/02/12/9090', ['CIR1H', 'CIRH', 'CIR1C', 'CIRC']),
+    ],
+  ])('keeps the existing dated form %s', (input, expected) => {
+    expect(parseIdentifier(input)).toMatchObject(expected);
+  });
+
+  it.each([
+    ['FOU nr 2026.2', ombudsman('/eli/fob/2026/2', opinion)],
+    ['FOU nr 2019.0501', ombudsman('/eli/fob/2019/0501', opinion)],
+    ['fou nr. 2019.501', ombudsman('/eli/fob/2019/501', opinion)],
+    ['FOU 2026.2', ombudsman('/eli/fob/2026/2', opinion)],
+    ['ISP nr 2012.0330', ombudsman('/eli/fob/2012/0330', ['ISPH', 'ISPC'])],
+    ['EDP nr 2008.507', ombudsman('/eli/fob/2008/507', ['EDPH', 'EDPC'])],
+    ['VEJ nr 9538 af 02/07/2018', dated('/eli/regel/vej/2018/07/02/9538', ['VEJ'])],
+    ['vejledning nr. 9538 af 2. juli 2018', dated('/eli/regel/vej/2018/07/02/9538', ['VEJ'])],
+    ['SKR nr 10320 af 20/11/2026', dated('/eli/regel/skr/2026/11/20/10320', ['SKR'])],
+    ['Skrivelse nr 10320 af 20.11.2026', dated('/eli/regel/skr/2026/11/20/10320', ['SKR'])],
+    ['CIS nr 10315 af 23/11/2026', dated('/eli/regel/cis/2026/11/23/10315', ['CIS'])],
+    [
+      'cirkulæreskrivelse nr. 10315 af 23. november 2026',
+      dated('/eli/regel/cis/2026/11/23/10315', ['CIS']),
+    ],
+    ['CIR1H nr 10368 af 08/12/2026', dated('/eli/regel/cir1h/2026/12/08/10368', ['CIR1H'])],
+    ['CIR1Æ nr 9898 af 01/09/2026', dated('/eli/regel/cir1c/2026/09/01/9898', ['CIR1C'])],
+    ['ABK nr 286 af 16/02/2026', dated('/eli/regel/abk/2026/02/16/286', ['ABK'])],
+    [
+      'anordningsbekendtgørelse nr. 286 af 16. februar 2026',
+      dated('/eli/regel/abk/2026/02/16/286', ['ABK']),
+    ],
+    ['ÅBR nr 337 af 26/02/2026', dated('/eli/regel/abr/2026/02/26/337', ['ABR'])],
+    ['A\u030ABR nr 337 af 26/02/2026', dated('/eli/regel/abr/2026/02/26/337', ['ABR'])],
+    ['ANG nr 920 af 27/10/2026', dated('/eli/regel/angi/2026/10/27/920', ['ANGI'])],
+    ['BKI nr 3 af 25/06/2026', dated('/eli/regel/bki/2026/06/25/3', ['BKI'])],
+    ['FIN nr 10249 af 16/12/2025', dated('/eli/regel/fin/2025/12/16/10249', ['FIN'])],
+    ['LTB nr 1 af 25/06/2026', dated('/eli/regel/ltb/2026/06/25/1', ['LTB'])],
+    ['DSK nr 9338 af 19/06/2003', dated('/eli/regel/dskh/2003/06/19/9338', ['DSKH'])],
+    ['KEN nr 10354 af 17/11/2026', dated('/eli/afgoerelse/ken/2026/11/17/10354', ['KEN'])],
+    ['AFG nr 10314 af 22/09/2026', dated('/eli/afgoerelse/afg/2026/09/22/10314', ['AFG'])],
+    ['UDT nr 9885 af 29/08/2025', dated('/eli/afgoerelse/udt/2025/08/29/9885', ['UDT'])],
+    ['DOM nr 11253 af 31/10/2006', dated('/eli/afgoerelse/dom/2006/10/31/11253', ['DOM'])],
+    ['/eli/regel/lovh/2015/5/4/573', dated('/eli/regel/lovh/2015/05/04/573', ['LOVH'])],
+    [
+      '/eli/regel/lov/2015/5/4/573',
+      dated('/eli/regel/lov/2015/05/04/573', ['LOVH', 'LOVC', 'LBKH']),
+    ],
+    ['/eli/regel/beki/2013/1/9/7', dated('/eli/regel/beki/2013/01/09/7', ['BEKI'])],
+    ['/eli/regel/cir1h/2020/1/1/9', dated('/eli/regel/cir1h/2020/01/01/9', ['CIR1H'])],
+    ['/ELI/REGEL/VEJ/2018/7/2/9538', dated('/eli/regel/vej/2018/07/02/9538', ['VEJ'])],
+    [
+      '/eli/afgoerelse/ken/2026/11/17/10354',
+      dated('/eli/afgoerelse/ken/2026/11/17/10354', ['KEN']),
+    ],
+    [
+      'https://www.retsinformation.dk/eli/afgoerelse/ken/2013/12/20/9929/dan/xml',
+      dated('/eli/afgoerelse/ken/2013/12/20/9929', ['KEN']),
+    ],
+  ])('parses %s to its route and expected type codes', (input, expected) => {
+    expect(parseIdentifier(input)).toMatchObject(expected);
+  });
+
+  it.each([
+    '/eli/regel/ken/2026/11/17/10354',
+    '/eli/afgoerelse/vej/2018/07/02/9538',
+    '/eli/afgoerelse/lov/2018/05/23/502',
+    '/eli/regel/stv/2000/01/01/20154',
+    'STV nr 20154 af 01/01/2000',
+    'KEN nr 10347',
+    'VEJ nr 9538 af 30/02/2018',
+    '/eli/regel/vej/2018/007/02/9538',
+    '/eli/regel/vej/2018/0/02/9538',
+    'FOU nr 2026.0',
+    'FOU nr 26.2',
+    'FOU nr 2026.2.1',
+    'ISP nr 2012',
+  ])('rejects the malformed or unrouted form %s', (input) => {
+    expect(parseIdentifier(input)).toBeNull();
+  });
+
+  it('verifies Ombudsman prefixes separately when they share one read', async () => {
+    const inspection = '/eli/fob/2012/0330';
+    const opinionPath = '/eli/fob/2026/2';
+    const unpadded = '/eli/fob/2019/501';
+    const inquiry = '/eli/fob/2008/507';
+    const calls = publisher({
+      [`${inspection}.json`]: eli(inspection, 'ISPH'),
+      [`${opinionPath}.json`]: eli(opinionPath, 'FOUH'),
+      [`${unpadded}.json`]: missing(),
+      [`${inquiry}.json`]: eli(inquiry, 'EDPH'),
+    });
+    const citations = [
+      'FOU nr 2012.0330',
+      'ISP nr 2012.0330',
+      inspection,
+      'FOU nr 2026.2',
+      'FOU nr 2019.501',
+      'EDP nr 2008.507 § 3',
+    ];
+    const result = await runToolContract(lookupCitationTool, { citations });
+    expect(output(result)).toMatchObject({
+      results: [
+        { citation: 'FOU nr 2012.0330', found: false, reason: 'not_found' },
+        {
+          citation: 'ISP nr 2012.0330',
+          found: true,
+          document: { eli_path: inspection, type: { code: 'ISPH' } },
+          resolved_from: { input: 'ISP nr 2012.0330', matched: { eli_path: inspection } },
+        },
+        { citation: inspection, found: true, document: { eli_path: inspection } },
+        { found: true, document: { eli_path: opinionPath, type: { code: 'FOUH' } } },
+        { found: false, reason: 'not_found' },
+        { found: true, provision: '§ 3', document: { eli_path: inquiry } },
+      ],
+    });
+    expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
+      [inquiry, inspection, unpadded, opinionPath].map((path) => `${path}.json`).sort(),
+    );
+  });
+
+  it('resolves dated rule and decision citations through their alias routes', async () => {
+    const guidance = '/eli/retsinfo/2018/9538';
+    const decision = '/eli/retsinfo/2026/10354';
+    const act = '/eli/lta/2015/573';
+    const consolidation = '/eli/retsinfo/2003/9338';
+    const routes: Record<string, Response> = {
+      '/eli/regel/vej/2018/07/02/9538': aliasGraph(guidance, 'VEJ', '9538', '02-07-2018'),
+      '/eli/regel/cis/2018/07/02/9538': missing(),
+      '/eli/regel/vej/2018/07/02/99999': missing(),
+      '/eli/afgoerelse/ken/2026/11/17/10354': aliasGraph(decision, 'KEN', '10354', '17-11-2026'),
+      '/eli/regel/lovh/2015/05/04/573': aliasGraph(act, 'LOVH', '573', '04-05-2015'),
+      '/eli/regel/dskh/2003/06/19/9338': aliasGraph(consolidation, 'DSKH', '9338', '19-06-2003'),
+      '/eli/regel/bki/2026/06/25/3': aliasGraph('/eli/ltc/2026/3', 'BEKH', '3', '25-06-2026'),
+      '/eli/regel/ltb/2026/06/25/1': aliasGraph('/eli/ltb/2026/1', 'LTB', '2', '25-06-2026'),
+    };
+    const calls = publisher(
+      Object.fromEntries(Object.entries(routes).map(([path, body]) => [`${path}.json`, body])),
+    );
+    const result = await runToolContract(lookupCitationTool, {
+      citations: [
+        'VEJ nr 9538 af 02/07/2018',
+        'CIS nr 9538 af 02/07/2018',
+        'VEJ nr 99999 af 02/07/2018',
+        'KEN nr 10354 af 17/11/2026',
+        '/eli/afgoerelse/ken/2026/11/17/10354',
+        '/eli/regel/lovh/2015/5/4/573',
+        'DSK nr 9338 af 19/06/2003 § 2',
+        'BKI nr 3 af 25/06/2026',
+        'LTB nr 1 af 25/06/2026',
+      ],
+    });
+    expect(output(result)).toMatchObject({
+      results: [
+        { found: true, document: { eli_path: guidance, type: { code: 'VEJ' } } },
+        { found: false, reason: 'not_found' },
+        { found: false, reason: 'not_found' },
+        { found: true, document: { eli_path: decision, type: { code: 'KEN' } } },
+        { found: true, document: { eli_path: decision } },
+        { found: true, document: { eli_path: act, signed_on: '2015-05-04' } },
+        { found: true, provision: '§ 2', document: { eli_path: consolidation } },
+        { found: false, reason: 'not_found' },
+        { found: false, reason: 'not_found' },
+      ],
+    });
+    expect(calls.map(({ pathname }) => pathname).sort()).toEqual(
+      Object.keys(routes)
+        .map((path) => `${path}.json`)
+        .sort(),
+    );
+  });
+
+  it('answers out-of-window and unsupported forms without a source request', async () => {
+    const calls = stubHttp(() => Response.error());
+    const outOfWindow = [
+      'VEJ nr 1 af 01/01/2200',
+      'KEN nr 1 af 31/12/1599',
+      'FOU nr 2200.1',
+      '/eli/afgoerelse/ken/2200/1/1/1',
+    ];
+    const invalid = [
+      '/eli/regel/ken/2026/11/17/10354',
+      '/eli/afgoerelse/vej/2018/07/02/9538',
+      'STV nr 20154 af 01/01/2000',
+      'KEN nr 10347',
+      'FOU nr 2026.0',
+    ];
+    const result = await runToolContract(lookupCitationTool, {
+      citations: [...outOfWindow, ...invalid],
+    });
+    expect(output(result)).toMatchObject({
+      results: [
+        ...outOfWindow.map((citation) => ({ citation, found: false, reason: 'not_found' })),
+        ...invalid.map((citation) => ({
+          citation,
+          found: false,
+          reason: 'invalid_identifier',
+          guidance: expect.stringContaining('topic identifiers'),
+        })),
+      ],
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it('verifies an Ombudsman citation’s type when it names a document', async () => {
+    const inspection = '/eli/fob/2012/0330';
+    const calls = publisher({
+      [`${inspection}.json`]: eli(inspection, 'ISPH'),
+      [`${inspection}/xml`]: missing(),
+      [`/api/document${inspection}`]: missing(),
+    });
+    const wrong = await runToolContract(getDocumentTool, { document: 'FOU nr 2012.0330' });
+    expect(wrong.structuredContent).toMatchObject({ found: false, reason: 'not_found' });
+    expect(rendered(wrong).join('\n')).toContain('not_found');
+    expect(calls.map(({ pathname }) => pathname)).toEqual([`${inspection}.json`]);
+    const right = await runToolContract(getDocumentTool, { document: 'ISP nr 2012.0330' });
+    expect(output(right)).toMatchObject({
+      found: true,
+      document: { eli_path: inspection, type: { code: 'ISPH' } },
+    });
+  });
+
+  it('lists the rule, decision, and Ombudsman forms in the identifiers reference', async () => {
+    const result = await runToolContract(listReferenceTool, { topic: 'identifiers' });
+    expect(result.structuredContent).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          form: 'exact_date_eli',
+          grammar: expect.stringContaining('/eli/afgoerelse/'),
+          examples: expect.arrayContaining([
+            '/eli/regel/lovh/2015/5/4/573',
+            '/eli/afgoerelse/ken/2026/11/17/10354',
+          ]),
+        }),
+        expect.objectContaining({
+          form: 'danish_citation',
+          grammar: expect.stringMatching(
+            /CIR1H, CIR1Æ.*VEJ or vejledning.*KEN, AFG, UDT, and DOM/u,
+          ),
+          examples: expect.arrayContaining(['VEJ nr 9538 af 02/07/2018']),
+        }),
+        expect.objectContaining({
+          form: 'ombudsman_citation',
+          examples: ['FOU nr 2026.2', 'ISP nr 2012.0330', 'EDP nr 2008.507'],
+        }),
+      ]),
+    });
+    const wire = rendered(result).join('\n');
+    expect(wire).toContain('ombudsman_citation');
+    expect(wire).toContain('ISP nr 2012.0330');
+    expect(wire).toContain('/eli/afgoerelse/');
+    const { entries } = listReferenceTool.output.parse(result.structuredContent);
+    for (const entry of entries) {
+      if (!('examples' in entry) || entry.form === 'popular_title') continue;
+      for (const example of entry.examples)
+        expect(parseCitation(example).identifier, example).toMatchObject({
+          kind: expect.not.stringMatching(/^title$/u),
+        });
+    }
+  });
+
+  describe('parser cost on caller-sized input', () => {
+    const base = 5_000;
+    const largest = 320_000;
+    const fill = (unit: string, size: number) =>
+      unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+
+    /** Thread CPU milliseconds for `work`; parallel test files cannot inflate it. */
+    function cpuMs(work: () => void): number {
+      const start = process.threadCpuUsage();
+      work();
+      const { user, system } = process.threadCpuUsage(start);
+      return (user + system) / 1000;
+    }
+
+    /**
+     * Each sample parses 320k characters in all (many calls at small sizes, so a 5k call reads
+     * above the clock) and keeps the least of five, since a collection pause only adds time. A
+     * sample over the bound fails before the next size runs. The 5k baseline is re-timed beside
+     * each larger size and growth is read against the slowest baseline: linear is 64, quadratic
+     * 4,096.
+     */
+    function expectLinear(make: (size: number) => string, boundMs = 500): void {
+      const perCall = (text: string) => {
+        const calls = Math.max(1, Math.round(largest / text.length));
+        parseIdentifier(text);
+        const least = Math.min(
+          ...Array.from({ length: 5 }, () =>
+            cpuMs(() => {
+              for (let call = 0; call < calls; call++) parseIdentifier(text);
+            }),
+          ),
+        );
+        expect(least, `${calls} × ${text.length} characters`).toBeLessThan(boundMs);
+        return least / calls;
+      };
+      const baseline = make(base);
+      const baselines: number[] = [];
+      let last = 0;
+      for (let size = base * 2; size <= largest; size *= 2) {
+        baselines.push(perCall(baseline));
+        last = perCall(make(size));
+      }
+      expect(last / Math.max(...baselines)).toBeLessThan(256);
+    }
+
+    it.each([
+      ['rule route code', (size: number) => `/eli/regel/${fill('a', size)}`],
+      ['decision number', (size: number) => `/eli/afgoerelse/ken/2026/11/17/${fill('1', size)}x`],
+      ['alias suffix', (size: number) => `/eli/regel/vej/2018/07/02/9538.${fill('x', size)}`],
+      ['type word', (size: number) => fill('a', size)],
+      ['type word and period', (size: number) => `${fill('a', size)}.x`],
+      ['type word with digits', (size: number) => `${fill('a1', size)}.x`],
+      ['dated number gap', (size: number) => `VEJ nr 1${fill(' ', size)}x`],
+      ['dated nr gap', (size: number) => `KEN nr${fill(' ', size)}x`],
+      ['dated date line', (size: number) => `VEJ nr 1 af ${fill('§1 x', size)}\ny`],
+      ['dated line breaks', (size: number) => `VEJ nr 1${fill('  \r\n', size)}af x`],
+      ['Ombudsman nr gap', (size: number) => `FOU nr${fill(' ', size)}x`],
+      ['Ombudsman number', (size: number) => `FOU nr 2026.${fill('1', size)}x`],
+      ['Ombudsman zeros', (size: number) => `FOU nr 2026.${fill('0', size)}`],
+      ['Ombudsman line breaks', (size: number) => `FOU nr${fill('  \r\n', size)}2026.1x`],
+      ['Ombudsman line', (size: number) => `ISP nr 2026.${fill('§1 x', size)}\ny`],
+    ])('parses a long %s in linear time', (_shape, make) => expectLinear(make), 0);
+  });
+});

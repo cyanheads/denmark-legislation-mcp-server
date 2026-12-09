@@ -13,36 +13,105 @@ const accessionPattern = /^(?:[A-Z]\d{11}|\d{5}[A-Z0-9][A-Z](?:\d{5}|[A-Z]\d{4})
 const legalPath =
   /^(\/eli\/(?:fob\/\d{4}\/0*[1-9]\d*|(?:lta|ltb|ltc|mt|retsinfo)\/\d{4}\/[1-9]\d*))(?=$|[/.])/i;
 const accessionPath = /^(\/eli\/(ft|accn)\/([A-Z0-9]+))(?=$|[/.])/i;
-const datedPath =
-  /^(\/eli\/regel\/(lov|lbk|bek|cir|and)\/(\d{4})\/(\d{2})\/(\d{2})\/([1-9]\d*))(?=$|[/.])/i;
+const aliasPath =
+  /^(\/eli\/((?:regel|afgoerelse)\/[a-z0-9]+)\/(\d{4})\/(\d{1,2})\/(\d{1,2})\/([1-9]\d*))(?=$|[/.])/i;
 const suffix = /^(?:\/dan)?(?:[./](?:xml|html|pdf|json))?$/i;
-const abbreviatedType =
-  /^(lovbekendtgørelse|bekendtgørelse|cirkulære|anordning|lov|lbk|bek|cir|and)\.?(?=\s|$)/iu;
-const aliases = new Map([
-  ['lovbekendtgørelse', 'lbk'],
-  ['bekendtgørelse', 'bek'],
-  ['cirkulære', 'cir'],
-  ['anordning', 'and'],
+const typeWord = /^([\p{L}\d]+)\.?(?=\s|$)/u;
+const citationStart = /^(?:nr\.?(?=\s|[0-9]|$)|\d)/i;
+const datedCitation = /^(?:nr\.?\s*)?([1-9]\d*)\s+af\s+(.+)$/i;
+const ombudsmanCitation = /^(?:nr\.?\s*)?(\d{4})\.(0*[1-9]\d*)$/i;
+
+/**
+ * Alias routes `/eli/{classification}/{type}/{year}/{month}/{day}/{number}` with the ELI type codes
+ * each may return. The publisher's meta-types cover several codes; every other route names one.
+ * Rule types route only under `regel` and decisions only under `afgoerelse`.
+ */
+const aliasRoutes = new Map<string, readonly string[]>([
+  ['regel/lov', ['LOVH', 'LOVC', 'LBKH']],
+  ['regel/lbk', ['LBKH']],
+  ['regel/bek', ['BEKH', 'BEKI', 'BEKC']],
+  ['regel/cir', ['CIR1H', 'CIRH', 'CIR1C', 'CIRC']],
+  ['regel/and', ['ANDH', 'ANDC', 'ANDI']],
+  ...[
+    'lovh',
+    'lovc',
+    'lbkh',
+    'bekh',
+    'bekc',
+    'beki',
+    'andh',
+    'andc',
+    'andi',
+    'cirh',
+    'cir1h',
+    'circ',
+    'cir1c',
+    'angi',
+    'abk',
+    'abr',
+    'vej',
+    'skr',
+    'cis',
+    'bki',
+    'fin',
+    'ltb',
+    'dskh',
+  ].map((code) => [`regel/${code}`, [code.toUpperCase()]] as const),
+  ...['ken', 'afg', 'udt', 'dom'].map(
+    (code) => [`afgoerelse/${code}`, [code.toUpperCase()]] as const,
+  ),
 ]);
-const families = {
-  lov: ['LOVH', 'LOVC', 'LBKH'],
-  lbk: ['LBKH'],
-  bek: ['BEKH', 'BEKI', 'BEKC'],
-  cir: ['CIR1H', 'CIRH', 'CIR1C', 'CIRC'],
-  and: ['ANDH', 'ANDC', 'ANDI'],
-};
-type Family = keyof typeof families;
+
+/** Citation type words, including the publisher's short-name prefixes, by alias route. */
+const citationRoutes = new Map([
+  ['lov', 'regel/lov'],
+  ['lbk', 'regel/lbk'],
+  ['lovbekendtgørelse', 'regel/lbk'],
+  ['bek', 'regel/bek'],
+  ['bekendtgørelse', 'regel/bek'],
+  ['cir', 'regel/cir'],
+  ['cirkulære', 'regel/cir'],
+  ['cir1h', 'regel/cir1h'],
+  ['cir1æ', 'regel/cir1c'],
+  ['and', 'regel/and'],
+  ['anordning', 'regel/and'],
+  ['abk', 'regel/abk'],
+  ['anordningsbekendtgørelse', 'regel/abk'],
+  ['ang', 'regel/angi'],
+  ['åbr', 'regel/abr'],
+  ['vej', 'regel/vej'],
+  ['vejledning', 'regel/vej'],
+  ['skr', 'regel/skr'],
+  ['skrivelse', 'regel/skr'],
+  ['cis', 'regel/cis'],
+  ['cirkulæreskrivelse', 'regel/cis'],
+  ['bki', 'regel/bki'],
+  ['fin', 'regel/fin'],
+  ['ltb', 'regel/ltb'],
+  ['dsk', 'regel/dskh'],
+  ['ken', 'afgoerelse/ken'],
+  ['afg', 'afgoerelse/afg'],
+  ['udt', 'afgoerelse/udt'],
+  ['dom', 'afgoerelse/dom'],
+]);
+
+/** Ombudsman short-name prefixes share `/eli/fob/{year}/{number}`; only the type code tells them apart. */
+const ombudsmanTypes = new Map([
+  ['fou', ['FOUH', 'FOUC']],
+  ['isp', ['ISPH', 'ISPC']],
+  ['edp', ['EDPH', 'EDPC']],
+]);
 
 /** Parsed document identifier, with the evidence expected from an alias response. */
 export type Identifier =
   | { kind: 'canonical'; path: string; eli: Eli }
   | { kind: 'accession'; path: string; accession: string }
   | { kind: 'dated'; path: string; date: string; number: string; typeCodes: readonly string[] }
+  | { kind: 'ombudsman'; path: string; typeCodes: readonly string[] }
   | { kind: 'title'; title: string };
 
-function isFamily(candidate: string): candidate is Family {
-  return Object.hasOwn(families, candidate);
-}
+/** An identifier that names a source path rather than a popular title. */
+export type ExplicitIdentifier = Exclude<Identifier, { kind: 'title' }>;
 
 /** Normalizes a verified accession without making a source request. */
 export function parseAccession(input: string): string | null {
@@ -77,18 +146,20 @@ export function parseEli(input: string): Eli | null {
   return { eli_path: canonical, eli_uri: eliOrigin + canonical };
 }
 
-function datedIdentifier(family: Family, date: string, number: string): Identifier {
+function datedIdentifier(route: string, date: string | null, number: string): Identifier | null {
+  const typeCodes = aliasRoutes.get(route);
+  if (!date || !typeCodes) return null;
   return {
     kind: 'dated',
-    path: `/eli/regel/${family}/${date.replaceAll('-', '/')}/${number}`,
+    path: `/eli/${route}/${date.replaceAll('-', '/')}/${number}`,
     date,
     number,
-    typeCodes: families[family],
+    typeCodes,
   };
 }
 
 /** Retsinformation routes years 1600–2199 to year-bearing ELI metadata endpoints. */
-export function isRoutedIdentifier(identifier: Exclude<Identifier, { kind: 'title' }>): boolean {
+export function isRoutedIdentifier(identifier: ExplicitIdentifier): boolean {
   if (identifier.kind === 'accession') return true;
   if (identifier.kind === 'canonical' && identifier.path.startsWith('/eli/ft/')) return true;
   const year = Number(
@@ -97,9 +168,12 @@ export function isRoutedIdentifier(identifier: Exclude<Identifier, { kind: 'titl
   return year >= 1600 && year <= 2199;
 }
 
-/** Parses a supported explicit identifier or exact popular title; malformed explicit input returns null. */
+/**
+ * Parses a supported explicit identifier or exact popular title; malformed explicit input returns null.
+ * Input is NFC-normalized first, so a decomposed `Å` (A + U+030A) reads as the `ÅBR` type word.
+ */
 export function parseIdentifier(input: string): Identifier | null {
-  const value = input.trim();
+  const value = input.normalize('NFC').trim();
   const eli = parseEli(value);
   if (eli) return { kind: 'canonical', path: eli.eli_path, eli };
   const path = parsePath(value);
@@ -114,7 +188,7 @@ export function parseIdentifier(input: string): Identifier | null {
       const accession = parseAccession(alias[3]);
       return accession ? { kind: 'accession', path: `/eli/accn/${accession}`, accession } : null;
     }
-    const match = datedPath.exec(path);
+    const match = aliasPath.exec(path);
     if (
       !match?.[1] ||
       !match[2] ||
@@ -125,22 +199,26 @@ export function parseIdentifier(input: string): Identifier | null {
       !isComplete(path, match[1])
     )
       return null;
-    const family = match[2].toLowerCase();
     const date = calendarDate(match[3], match[4], match[5]);
-    return date && isFamily(family) ? datedIdentifier(family, date, match[6]) : null;
+    return datedIdentifier(match[2].toLowerCase(), date, match[6]);
   }
   const accession = parseAccession(value);
   if (accession) return { kind: 'accession', path: `/eli/accn/${accession}`, accession };
-  const type = abbreviatedType.exec(value);
-  if (type?.[0] && type[1]) {
+  const type = typeWord.exec(value);
+  if (type?.[1]) {
     const tail = value.slice(type[0].length).trim();
-    if (/^(?:nr\.?(?=\s|[0-9]|$)|\d)/i.test(tail)) {
-      const citation = /^(?:nr\.?\s*)?([1-9]\d*)\s+af\s+(.+)$/i.exec(tail);
+    const word = type[1].toLowerCase();
+    const route = citationRoutes.get(word);
+    if (route && citationStart.test(tail)) {
+      const citation = datedCitation.exec(tail);
       if (!citation?.[1] || !citation[2]) return null;
-      const date = parseCitationDate(citation[2]);
-      const word = type[1].toLowerCase();
-      const family = aliases.get(word) ?? word;
-      return date && isFamily(family) ? datedIdentifier(family, date, citation[1]) : null;
+      return datedIdentifier(route, parseCitationDate(citation[2]), citation[1]);
+    }
+    const typeCodes = ombudsmanTypes.get(word);
+    if (typeCodes && citationStart.test(tail)) {
+      const citation = ombudsmanCitation.exec(tail);
+      if (!citation?.[1] || !citation[2]) return null;
+      return { kind: 'ombudsman', path: `/eli/fob/${citation[1]}/${citation[2]}`, typeCodes };
     }
   }
   if (

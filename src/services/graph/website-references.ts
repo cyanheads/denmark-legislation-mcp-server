@@ -8,7 +8,11 @@ import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
 import { relationSchema } from '../eli/metadata.js';
-import { classificationById, documentTypeById } from '../reference/document-types.js';
+import {
+  classificationById,
+  documentTypeByCode,
+  documentTypeById,
+} from '../reference/document-types.js';
 import { type RequestContext, readValidatedJson } from '../retsinformation-http/source.js';
 import { invalidWebsite } from './graph-page.js';
 
@@ -58,10 +62,18 @@ const amendmentHeading = 'Senere ændringer til forskriften';
 const followUpHeading = 'Opfølgning / Opfølgning til';
 const decisionLegislationHeading = 'Lovgivning, afgørelsen vedrører';
 const appliedRuleHeading = 'Anvendt retsforskrift';
-const followUpByAnchor = new Map<string, GraphRelation>([
-  ['FOUH', 'followed_up_by'],
-  ['FOUC', 'follows_up'],
-]);
+/**
+ * Direction of the follow-up group from a verified Ombudsman anchor type. Case types
+ * (`fouh`, `isph`, `edph`) are followed up by their `…æ` types, which ELI spells `FOUC`,
+ * `ISPC` and `EDPC`. Any other anchor leaves the group unmapped.
+ */
+function followUpByAnchor(anchorType: string): GraphRelation | undefined {
+  const type = documentTypeByCode(anchorType);
+  if (type?.classification !== 'ombudsman') return undefined;
+  if (type.code?.endsWith('h')) return 'followed_up_by';
+  if (type.code?.endsWith('æ')) return 'follows_up';
+  return undefined;
+}
 const byHeader = new Map<string, GraphRelation>([
   ['Konsolideret ved', 'consolidated_by'],
   [amendmentHeading, 'changed_by'],
@@ -104,7 +116,9 @@ export const relationRowSchema = documentSummarySchema
     provisions: z
       .array(z.string().describe('Explicit Danish provision address.'))
       .optional()
-      .describe('Provision addresses reported in the website legal-basis reference.'),
+      .describe(
+        'The § addresses the website legal-basis short name cites, in source order, including jf. cross-references and each listed subsection or number. Each is an address dklaw_get_provisions accepts; a sentence qualifier (pkt.) is cut back to its subsection.',
+      ),
     source: z
       .object({
         kind: z
@@ -119,15 +133,93 @@ export const relationRowSchema = documentSummarySchema
   .describe('Linked document and the source that established the relationship.');
 export type RelationRow = z.infer<typeof relationRowSchema>;
 
-function legalBasisProvisions(shortName: string): string[] {
+/**
+ * One part of a legal-basis citation after any spaces and commas: the end with an optional
+ * period, an `og` or `jf.` break, a `§`, `stk.`, `nr.` or `litra` level, a sentence qualifier
+ * (`1. pkt.`, `1. og 2. pkt.`), or a bare number continuing a list at the previous part's level.
+ */
+const citationPart =
+  /[\s,]*(?:(?<end>\.?$)|(?<separator>og|jf\.?)(?![\p{L}\p{N}])|§\s*(?<paragraph>\d+)(?:\s*(?<suffix>\p{L})(?!\p{L}))?|stk\.?\s*(?<subsection>\d+)|nr\.?\s*(?<number>\d+)\)?|litra\s*(?<letter>\p{L})(?!\p{L})\)?|(?<sentence>\d+\.(?:\s*(?:,|og)\s*\d+\.)*\s*pkt(?![\p{L}\p{N}])\.?)|(?<item>\d+)(?![\p{L}\p{N}]|\.(?!$)))/iuy;
+const levelLabels = ['§', 'stk.', 'nr.', 'litra'] as const;
+type Depth = 0 | 1 | 2 | 3;
+
+/**
+ * Every § address a website legal-basis short name cites, in source order without duplicates.
+ * Parts joined by commas form one address while they descend from § through stk., nr. and
+ * litra. A part at the same or a higher level, or after `og` or `jf.`, starts the next address
+ * and takes the levels above it from the address before, so `stk. 2 og 3` and `jf. nr. 1` each
+ * yield a full address. Sentence qualifiers are cut back to their subsection. Text outside this
+ * grammar ends the scan and drops the address it may qualify. An address spelled out whole keeps
+ * its published form; one completed from the address before takes the `§ N, stk. M` form.
+ */
+export function legalBasisProvisions(shortName: string): string[] {
   const start = shortName.indexOf('§');
   if (start < 0) return [];
-  const candidates = shortName.slice(start).split(/\s*(?:,|\bog\b)\s*(?=§)/iu);
-  return [
-    ...new Set(
-      candidates.filter((address) => parseProvisionAddress(address)?.kind === 'provision'),
-    ),
-  ];
+  // Parts indexed by depth; a skipped level (`§ 30, nr. 1`) leaves a gap.
+  const cited: { parts: (string | undefined)[]; published?: string }[] = [];
+  let previous: (string | undefined)[] = [];
+  let current: (string | undefined)[] | undefined;
+  let spelled: { start: number; end: number } | undefined;
+  let listDepth: Depth = 0;
+  const close = () => {
+    if (current)
+      cited.push({
+        parts: current,
+        ...(spelled && { published: shortName.slice(spelled.start, spelled.end) }),
+      });
+    current = undefined;
+  };
+  citationPart.lastIndex = start;
+  for (;;) {
+    const at = citationPart.lastIndex;
+    const groups = citationPart.exec(shortName)?.groups;
+    if (!groups) {
+      current = undefined;
+      break;
+    }
+    const { end, separator, paragraph, suffix, subsection, number, letter, item } = groups;
+    if (end !== undefined) {
+      close();
+      break;
+    }
+    if (separator !== undefined) {
+      close();
+      continue;
+    }
+    let depth: Depth;
+    let value: string;
+    if (paragraph !== undefined)
+      [depth, value] = [0, suffix ? `${paragraph} ${suffix}` : paragraph];
+    else if (subsection !== undefined) [depth, value] = [1, subsection];
+    else if (number !== undefined) [depth, value] = [2, number];
+    else if (letter !== undefined) [depth, value] = [3, letter];
+    else if (item !== undefined) [depth, value] = [listDepth, item];
+    else continue; // a sentence qualifier
+    if (!current || depth < current.length) {
+      close();
+      current = previous.slice(0, depth);
+      spelled = paragraph === undefined ? undefined : { start: shortName.indexOf('§', at), end: 0 };
+    }
+    current[depth] = `${levelLabels[depth]} ${value}`;
+    if (spelled) spelled.end = citationPart.lastIndex;
+    previous = current;
+    listDepth = depth;
+  }
+  const read = (address: string) => {
+    const parsed = parseProvisionAddress(address);
+    return parsed?.kind === 'provision' ? { address, key: JSON.stringify(parsed) } : undefined;
+  };
+  const seen = new Set<string>();
+  const addresses: string[] = [];
+  for (const { parts, published } of cited) {
+    const found =
+      (published !== undefined && read(published)) ||
+      read(parts.filter((part) => part !== undefined).join(', '));
+    if (!found || seen.has(found.key)) continue;
+    seen.add(found.key);
+    addresses.push(found.address);
+  }
+  return addresses;
 }
 
 function websiteRow(
@@ -211,8 +303,7 @@ function normalizeReferences(raw: unknown, id: number, includeLinks: boolean, an
     if (implementation) relation = 'shares_eu_implementation';
     else if (euReference) relation = 'shares_eu_reference';
     else if (type !== undefined) relation = byType.get(type);
-    else if (item.header === followUpHeading && anchorType)
-      relation = followUpByAnchor.get(anchorType);
+    else if (item.header === followUpHeading && anchorType) relation = followUpByAnchor(anchorType);
     else relation = byHeader.get(item.header);
     if (!relation) {
       if (item.references.length) unknownGroups.push(item.header);

@@ -10,7 +10,12 @@ import { documentTypeByCode } from '../reference/document-types.js';
 import { type RequestContext, readValidatedJson } from '../retsinformation-http/source.js';
 import { parseDanishDate } from './calendar.js';
 import type { DocumentSummary, Eli } from './document-summary.js';
-import { type Identifier, parseAccession, parseEli, parseIdentifier } from './identifier.js';
+import {
+  type ExplicitIdentifier,
+  parseAccession,
+  parseEli,
+  parseIdentifier,
+} from './identifier.js';
 
 const ontology = 'http://data.europa.eu/eli/ontology#';
 const supportedMedia = ['xml', 'html', 'pdf'] as const;
@@ -169,12 +174,20 @@ function formatsFor(
   return { links, ...(medium !== undefined && { medium }) };
 }
 
-/** Read and validate the JSON-LD document, or return null for an authoritative miss. */
+/**
+ * Read and validate the JSON-LD document, or return null for an authoritative miss. Pass a parsed
+ * identifier to keep evidence its path cannot carry, such as an Ombudsman citation's type codes.
+ */
 export async function metadata(
-  identifier: string | Eli,
+  identifier: string | Eli | ExplicitIdentifier,
   request: RequestContext,
 ): Promise<EliMetadata | null> {
-  const parsed = parseIdentifier(typeof identifier === 'string' ? identifier : identifier.eli_path);
+  const parsed =
+    typeof identifier === 'string'
+      ? parseIdentifier(identifier)
+      : 'kind' in identifier
+        ? identifier
+        : parseIdentifier(identifier.eli_path);
   if (!parsed || parsed.kind === 'title')
     throw validationError('Use a supported Retsinformation ELI or accession.', {
       reason: 'invalid_identifier',
@@ -184,17 +197,18 @@ export async function metadata(
   );
 }
 
-function normalizeMetadata(
-  raw: unknown,
-  parsed: Exclude<Identifier, { kind: 'title' }>,
-): EliMetadata | null {
+function normalizeMetadata(raw: unknown, parsed: ExplicitIdentifier): EliMetadata | null {
   const graph = graphSchema.safeParse(raw);
   if (!graph.success) throw malformed();
   const resources = graph.data.filter((node) => node['@type'].includes(`${ontology}LegalResource`));
   const [resource] = resources;
   if (resources.length !== 1 || !resource) throw malformed();
   const eli = parseEli(resource['@id']);
-  if (!eli || (parsed.kind === 'canonical' && parsed.path !== eli.eli_path)) throw malformed();
+  if (
+    !eli ||
+    ((parsed.kind === 'canonical' || parsed.kind === 'ombudsman') && parsed.path !== eli.eli_path)
+  )
+    throw malformed();
 
   const nodes = new Map(graph.data.map((node) => [node['@id'], node]));
   if (nodes.size !== graph.data.length) throw malformed();
@@ -219,12 +233,10 @@ function normalizeMetadata(
   const inForce = authorityTerm(ids(resource, 'in_force')?.[0]);
   const endedAt = sourceDate(resource, 'date_no_longer_in_force');
 
+  const typeCodes = 'typeCodes' in parsed ? parsed.typeCodes : undefined;
   if (
-    parsed.kind === 'dated' &&
-    (number !== parsed.number ||
-      signedOn !== parsed.date ||
-      code === undefined ||
-      !parsed.typeCodes.includes(code.toUpperCase()))
+    (typeCodes && (code === undefined || !typeCodes.includes(code.toUpperCase()))) ||
+    (parsed.kind === 'dated' && (number !== parsed.number || signedOn !== parsed.date))
   )
     return null;
 

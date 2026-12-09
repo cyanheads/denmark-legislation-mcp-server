@@ -1,14 +1,16 @@
 /** @fileoverview Version and relationship contracts with sparse, exact and fallback source graphs. */
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDocumentTool } from '../../src/mcp-server/tools/definitions/get-document.tool.js';
 import { getProvisionsTool } from '../../src/mcp-server/tools/definitions/get-provisions.tool.js';
 import { getRelationsTool } from '../../src/mcp-server/tools/definitions/get-relations.tool.js';
 import { listVersionsTool } from '../../src/mcp-server/tools/definitions/list-versions.tool.js';
+import { parseProvisionAddress } from '../../src/services/document-text/provision-address.js';
+import { legalBasisProvisions } from '../../src/services/graph/website-references.js';
 import { invalidateSource } from '../../src/services/retsinformation-http/source.js';
-import { expectFailure, rendered } from '../discovery/http-fixture.js';
-import { eli, output, publisher, websiteDocument } from './publisher-fixture.js';
+import { expectFailure, rendered, stubHttp } from '../discovery/http-fixture.js';
+import { eli, lexDania, output, publisher, websiteDocument } from './publisher-fixture.js';
 
 const accession = 'A20240028929';
 const anchor = '/eli/lta/2024/289';
@@ -614,6 +616,266 @@ it.each([
   },
 );
 
+describe('Ombudsman follow-up direction', () => {
+  const followUpGroup = (references: Group['references']) => ({
+    header: 'Opfølgning / Opfølgning til',
+    references,
+  });
+
+  it.each([
+    [
+      '/eli/fob/2006/745',
+      'ISPH',
+      '/eli/fob/2006/7451',
+      'ISP nr 2006.7451 ',
+      'ISPC',
+      'followed_up_by',
+    ],
+    ['/eli/fob/2006/7451', 'ISPC', '/eli/fob/2006/745', 'ISP nr 2006.745 ', 'ISPH', 'follows_up'],
+    ['/eli/fob/2000/62502', 'ISPC', '/eli/fob/2000/625', 'ISP nr 2000.625 ', 'ISPH', 'follows_up'],
+    [
+      '/eli/fob/2008/507',
+      'EDPH',
+      '/eli/fob/2008/50701',
+      'EDP nr 2008.50701 ',
+      'EDPC',
+      'followed_up_by',
+    ],
+    ['/eli/fob/2008/50701', 'EDPC', '/eli/fob/2008/507', 'EDP nr 2008.507 ', 'EDPH', 'follows_up'],
+  ] as const)(
+    'links the verified %s anchor (%s) to %s with exact coverage',
+    async (doc, code, related, shortName, relatedCode, relation) => {
+      publisher({
+        [`${doc}.json`]: eli(doc, code, {}, accession),
+        [`/api/document${doc}`]: websiteDocument(accession),
+        [`${referencesUrl}/1`]: references([
+          followUpGroup([{ id: 228821, eliPath: related, shortName, isHistorical: false }]),
+        ]),
+        [`${related}.json`]: eli(related, relatedCode),
+      });
+      const result = getRelationsTool.output.parse(
+        output(await runToolContract(getRelationsTool, { document: doc, status: 'all' })),
+      );
+      expect(result).toMatchObject({
+        total: 1,
+        coverage: { completeness: 'exact', notes: [] },
+        relations: [
+          {
+            relation,
+            eli_path: related,
+            short_name: shortName.trim(),
+            type: { code: relatedCode },
+            source: { kind: 'website_references', group_header: 'Opfølgning / Opfølgning til' },
+          },
+        ],
+      });
+    },
+  );
+
+  it('keeps an empty follow-up group exact on an own-initiative inquiry', async () => {
+    const inquiry = '/eli/fob/2008/507';
+    publisher({
+      [`${inquiry}.json`]: eli(inquiry, 'EDPH', {}, accession),
+      [`/api/document${inquiry}`]: websiteDocument(accession),
+      [`${referencesUrl}/1`]: references([
+        { header: 'Anvendt retsforskrift', references: [] },
+        followUpGroup([]),
+      ]),
+    });
+    expect(
+      output(await runToolContract(getRelationsTool, { document: inquiry, status: 'all' })),
+    ).toMatchObject({ total: 0, relations: [], coverage: { completeness: 'exact', notes: [] } });
+  });
+});
+
+describe('legal-basis provision addresses', () => {
+  const lbk145 = 'LBK nr 145 af 24/02/2020';
+  const opinionRules = `${lbk145} § 7, stk. 2, nr. 1, § 14, § 23, stk. 1, nr. 1, § 28, stk. 1, 1. pkt. og § 32, stk. 1 og 2`;
+  const opinionAddresses = [
+    '§ 7, stk. 2, nr. 1',
+    '§ 14',
+    '§ 23, stk. 1, nr. 1',
+    '§ 28, stk. 1',
+    '§ 32, stk. 1',
+    '§ 32, stk. 2',
+  ];
+  const crossReferences =
+    'BEK nr 760 af 30/07/2019 § 7, stk. 3, jf. stk. 1, 1. pkt., jf. § 5, stk. 1, nr. 3, jf. nr. 1';
+  const crossReferenced = [
+    '§ 7, stk. 3',
+    '§ 7, stk. 1',
+    '§ 5, stk. 1, nr. 3',
+    '§ 5, stk. 1, nr. 1',
+  ];
+  const unaddressed = 'LOV nr 473 af 12/06/1996 18';
+  /** Published short names from website legal-basis groups, then forms built to reach each branch. */
+  const shortNames: [shortName: string, provisions: string[]][] = [
+    [`${lbk145} § 30, nr. 1, og § 32, stk. 1`, ['§ 30, nr. 1', '§ 32, stk. 1']],
+    [`${lbk145} § 21, stk. 2 og 3`, ['§ 21, stk. 2', '§ 21, stk. 3']],
+    [opinionRules, opinionAddresses],
+    [
+      `${lbk145} § 23, stk. 1, nr. 1, § 28, stk. 1, § 31, § 32, stk. 1, og § 33, nr. 5`,
+      ['§ 23, stk. 1, nr. 1', '§ 28, stk. 1', '§ 31', '§ 32, stk. 1', '§ 33, nr. 5'],
+    ],
+    [crossReferences, crossReferenced],
+    ['LBK nr 1513 af 22/10/2020 § 42 a, stk. 8 og stk. 10', ['§ 42 a, stk. 8', '§ 42 a, stk. 10']],
+    [
+      'LBK nr 520 af 01/05/2019 § 61, § 86, stk. 1, og § 84, stk. 1, nr. 3',
+      ['§ 61', '§ 86, stk. 1', '§ 84, stk. 1, nr. 3'],
+    ],
+    [
+      'LBK nr 433 af 22/04/2014 § 2, § 3, stk. 1, nr. 5, § 3, stk. 3, § 6 og § 22',
+      ['§ 2', '§ 3, stk. 1, nr. 5', '§ 3, stk. 3', '§ 6', '§ 22'],
+    ],
+    ['LBK nr 433 af 22/04/2014 § 19 og § 24 ', ['§ 19', '§ 24']],
+    ['LBK nr 349 af 22/03/2013 § 19 stk. 1', ['§ 19 stk. 1']],
+    [`${lbk145} § 8, § 9 og § 36`, ['§ 8', '§ 9', '§ 36']],
+    [`${lbk145} § 36 og § 37`, ['§ 36', '§ 37']],
+    [`${lbk145} § 7 og § 33, nr. 5`, ['§ 7', '§ 33, nr. 5']],
+    [`${lbk145} § 23, stk. 1 og § 28, stk. 1`, ['§ 23, stk. 1', '§ 28, stk. 1']],
+    [`${lbk145} § 9, stk. 1, nr. 2`, ['§ 9, stk. 1, nr. 2']],
+    [
+      'LBK nr 984 af 15/10/2026 § 1, stk. 1, nr. 3, § 16, stk. 1',
+      ['§ 1, stk. 1, nr. 3', '§ 16, stk. 1'],
+    ],
+    [
+      'LBK nr 1500 af 24/11/2025 § 16 A, stk. 4, nr. 4, § 16 A, stk. 2, nr. 5',
+      ['§ 16 A, stk. 4, nr. 4', '§ 16 A, stk. 2, nr. 5'],
+    ],
+    ['LBK nr 250 af 04/03/2024 § 41 d, stk. 1', ['§ 41 d, stk. 1']],
+    ['LBK nr 1350 af 04/09/2020 § 86, stk. 1', ['§ 86, stk. 1']],
+    [`${lbk145} § 20 `, ['§ 20']],
+    ['LBK nr 184 af 22/03/1995 § 77', ['§ 77']],
+    [unaddressed, []],
+    [`${lbk145} `, []],
+    [`${lbk145} § 28, stk. 1, 1. og 2. pkt.`, ['§ 28, stk. 1']],
+    [`${lbk145} § 33, nr. 5 og 6`, ['§ 33, nr. 5', '§ 33, nr. 6']],
+    [
+      'BEK nr 1 af 02/01/2020 § 3, stk. 2, nr. 1, litra a, jf. litra c',
+      ['§ 3, stk. 2, nr. 1, litra a', '§ 3, stk. 2, nr. 1, litra c'],
+    ],
+    ['LBK nr 349 af 22/03/2013 § 19 stk. 1, jf. § 19, stk. 1, og § 19', ['§ 19 stk. 1', '§ 19']],
+    [`${lbk145} § 5, jf. lov nr. 3`, ['§ 5']],
+    [`${lbk145} § 5 i lov nr. 3 og § 6`, []],
+    [`${lbk145} § 5.`, ['§ 5']],
+    [`${lbk145} § 32, stk. 1 og 2.`, ['§ 32, stk. 1', '§ 32, stk. 2']],
+  ];
+
+  // The website row trims each short name before reading its addresses.
+  it.each(shortNames)('reads %s', (shortName, provisions) => {
+    expect(legalBasisProvisions(shortName.trim())).toEqual(provisions);
+  });
+
+  it('emits only addresses dklaw_get_provisions accepts', () => {
+    const addresses = shortNames.flatMap(([shortName]) => legalBasisProvisions(shortName.trim()));
+    expect(addresses.length).toBeGreaterThan(0);
+    for (const address of addresses)
+      expect(parseProvisionAddress(address), address).toMatchObject({ kind: 'provision' });
+  });
+
+  it('carries every cited address on decision and Ombudsman legal-basis rows', async () => {
+    const opinion = '/eli/fob/2025/12';
+    const rows = [
+      { eliPath: '/eli/lta/2020/145', shortName: opinionRules, provisions: opinionAddresses },
+      { eliPath: '/eli/lta/2019/760', shortName: crossReferences, provisions: crossReferenced },
+      { eliPath: '/eli/lta/1996/473', shortName: unaddressed },
+    ];
+    publisher({
+      [`${opinion}.json`]: eli(opinion, 'FOUH', {}, accession),
+      [`/api/document${opinion}`]: websiteDocument(accession),
+      [`${referencesUrl}/1`]: references([
+        {
+          header: 'Anvendt retsforskrift',
+          references: rows.map(({ eliPath, shortName }, index) => ({
+            ...reference(eliPath),
+            id: 209913 + index,
+            shortName,
+          })),
+        },
+      ]),
+    });
+    const result = getRelationsTool.output.parse(
+      output(
+        await runToolContract(getRelationsTool, {
+          document: opinion,
+          relation: 'based_on',
+          status: 'all',
+        }),
+      ),
+    );
+    expect(result).toMatchObject({
+      total: 3,
+      coverage: { completeness: 'exact', notes: [] },
+      relations: rows.map(({ eliPath, shortName, provisions }) => ({
+        relation: 'based_on',
+        eli_path: eliPath,
+        short_name: shortName,
+        ...(provisions && { provisions }),
+      })),
+    });
+    expect(result.relations?.map((row) => Object.hasOwn(row, 'provisions'))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  /** Least thread CPU time per call in microseconds, over three batches. */
+  function leastMicros(shortName: string, calls: number): number {
+    let least = Number.POSITIVE_INFINITY;
+    for (let batch = 0; batch < 3; batch++) {
+      const before = process.threadCpuUsage();
+      for (let call = 0; call < calls; call++) legalBasisProvisions(shortName);
+      const { user, system } = process.threadCpuUsage(before);
+      least = Math.min(least, (user + system) / calls);
+    }
+    return least;
+  }
+
+  /** Each shape doubles from its base size to 64 times it, checking growth at every step. */
+  it.each([
+    ['a long digit run', (chars: number) => `§ ${'1'.repeat(chars)}`, 5_000],
+    ['one long line ending in a break', (chars: number) => `${'§1 x'.repeat(chars / 4)}\ny`, 2_500],
+    ['breaks throughout', (chars: number) => `§ 1${'  \r\n'.repeat(chars / 4)}`, 5_000],
+    [
+      'an unfinished sentence list',
+      (chars: number) => `§ 1, ${'1. og '.repeat(chars / 6)}x`,
+      1_250,
+    ],
+    [
+      'a level keyword before a blank run',
+      (chars: number) => `§ 1, stk.${' '.repeat(chars)}x`,
+      5_000,
+    ],
+    [
+      'a cross-reference chain',
+      (chars: number) => `§ 1${', jf. stk. 1'.repeat(chars / 12)}`,
+      2_500,
+    ],
+    ['a list item before a period', (chars: number) => `§ 1 og ${'2'.repeat(chars)}.x`, 5_000],
+  ] as const)(
+    'reads %s in linear time',
+    (_shape, build, baseChars) => {
+      const base = build(baseChars);
+      legalBasisProvisions(base);
+      for (let chars = baseChars * 2; chars <= baseChars * 64; chars *= 2) {
+        const input = build(chars);
+        let growth = Number.POSITIVE_INFINITY;
+        let micros = Number.POSITIVE_INFINITY;
+        for (let pair = 0; pair < 2; pair++) {
+          const baseMicros = leastMicros(base, Math.ceil(80_000 / baseChars));
+          const largeMicros = leastMicros(input, 1);
+          micros = Math.min(micros, largeMicros);
+          growth = Math.min(growth, largeMicros / baseMicros);
+        }
+        expect(growth, `${chars} characters`).toBeLessThan((4 * chars) / baseChars);
+        expect(micros, `${chars} characters`).toBeLessThan(2 * chars);
+      }
+    },
+    0,
+  );
+});
+
 it('maps act decisions, EU document peers and the website commencement order', async () => {
   const doc = '/eli/lta/2025/1765';
   const starts = '/eli/lta/2026/990';
@@ -871,4 +1133,305 @@ it('renders declared errors for all four tools, with one bounded retry on HTTP 4
     );
   }
   expect(calls.filter(({ pathname }) => pathname === `${limited}.json`)).toHaveLength(8);
+});
+
+describe('document relation counts share the relationship membership', () => {
+  const doc = '/eli/lta/2024/720';
+  const body = '<DokumentIndhold><Linea><Char>Lovtekst</Char></Linea></DokumentIndhold>';
+  const ungroupedNotice =
+    'Relation counts follow the ELI predicates because the website reference groups were unavailable, so basis_for can include rules and decisions that dklaw_get_relations lists as subordinate, decision, or ombudsman.';
+  const subordinateRule = '/eli/lta/2023/1';
+  const otherRule = '/eli/lta/2023/2';
+  const decision = '/eli/retsinfo/2023/3';
+  const untyped = '/eli/lta/2023/4';
+  const graph = eli(
+    doc,
+    'LBKH',
+    { changed_by: [pending], basis_for: [subordinateRule, otherRule, decision, untyped] },
+    accession,
+  );
+  const groups = references(
+    [{ header: 'Senere ændringer til forskriften', references: [reference(pending)] }],
+    [
+      {
+        type: 3,
+        header: 'Bekendtgørelser',
+        references: [reference(subordinateRule), reference(otherRule)],
+      },
+      { type: 4, header: 'Afgørelser', references: [reference(decision)] },
+    ],
+  );
+
+  function counts(entries: [string, number][]) {
+    return entries.map(([relation, count]) => ({
+      relation,
+      count,
+      source: 'eli_jsonld',
+      tool: 'dklaw_get_relations',
+    }));
+  }
+  const grouped = counts([
+    ['changed_by', 1],
+    ['subordinate', 2],
+    ['decision', 1],
+    ['basis_for', 1],
+  ]);
+  const ungrouped = counts([
+    ['changed_by', 1],
+    ['basis_for', 4],
+  ]);
+
+  async function documentResult(args: Record<string, unknown> = {}) {
+    return getDocumentTool.output.parse(
+      output(await runToolContract(getDocumentTool, { document: doc, ...args })),
+    );
+  }
+
+  async function statusAllTotals(relations: readonly string[]) {
+    const totals: Record<string, number | undefined> = {};
+    for (const relation of relations) {
+      const page = getRelationsTool.output.parse(
+        output(
+          await runToolContract(getRelationsTool, {
+            document: doc,
+            relation,
+            status: 'all',
+            offset: 100,
+          }),
+        ),
+      );
+      totals[relation] = page.total;
+    }
+    return totals;
+  }
+
+  /** A read that never answers until its signal aborts. */
+  function hung(init?: RequestInit) {
+    return new Promise<Response>((_, reject) =>
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true }),
+    );
+  }
+
+  it('counts typed basis links in their group from one cached read the relation tool reuses', async () => {
+    const calls = publisher({
+      [`${doc}.json`]: graph.clone(),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: groups.clone(),
+    });
+    const result = await documentResult();
+    expect(result.relation_counts).toEqual(grouped);
+    expect(result.notices).not.toContain(ungroupedNotice);
+    expect(calls.map(({ pathname }) => pathname)).toEqual([
+      `${doc}.json`,
+      `${doc}/xml`,
+      `${referencesUrl}/1`,
+    ]);
+    expect(await statusAllTotals(grouped.map(({ relation }) => relation))).toEqual(
+      Object.fromEntries(grouped.map(({ relation, count }) => [relation, count])),
+    );
+    expect(calls).toHaveLength(3);
+  });
+
+  it('applies ELI typed predicates and verified fallback types and leaves website-only rows uncounted', async () => {
+    const eliTyped = '/eli/lta/2023/11';
+    const fallback = '/eli/lta/2023/13';
+    const websiteOnly = '/eli/retsinfo/2023/15';
+    publisher({
+      [`${doc}.json`]: eli(
+        doc,
+        'LBKH',
+        {
+          changed_by: [pending],
+          subordinate: [eliTyped],
+          basis_for: [eliTyped, subordinateRule, fallback, decision, untyped],
+        },
+        accession,
+      ),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: references(
+        [
+          {
+            header: 'Senere ændringer til forskriften',
+            references: [
+              reference(pending, 5),
+              reference(pending, 1),
+              { ...reference(fallback), documentTypeId: 60 },
+            ],
+          },
+          { header: 'Ukendt gruppe', references: [reference(mainLaw)] },
+        ],
+        [
+          { type: 3, header: 'Bekendtgørelser', references: [reference(subordinateRule)] },
+          {
+            type: 4,
+            header: 'Afgørelser',
+            references: [reference(decision), reference(websiteOnly)],
+          },
+        ],
+      ),
+    });
+    expect((await documentResult()).relation_counts).toEqual(
+      counts([
+        ['changed_by', 1],
+        ['subordinate', 3],
+        ['decision', 1],
+        ['basis_for', 1],
+      ]),
+    );
+    expect(await statusAllTotals(['changed_by', 'subordinate', 'decision', 'basis_for'])).toEqual({
+      changed_by: 3,
+      subordinate: 3,
+      decision: 2,
+      basis_for: 1,
+    });
+  });
+
+  it('reads no website groups when the graph has no basis links to move', async () => {
+    const calls = publisher({
+      [`${doc}.json`]: eli(doc, 'LBKH', { changed_by: [pending], based_on: [mainLaw] }, accession),
+      [`${doc}/xml`]: lexDania(accession, body),
+    });
+    const result = await documentResult();
+    expect(result.relation_counts).toEqual(
+      counts([
+        ['changed_by', 1],
+        ['based_on', 1],
+      ]),
+    );
+    expect(result.notices).not.toContain(ungroupedNotice);
+    expect(calls.map(({ pathname }) => pathname)).toEqual([`${doc}.json`, `${doc}/xml`]);
+  });
+
+  it.each([
+    ['a malformed payload', () => Response.json({ documentId: 9999 }), 1],
+    ['HTTP 404', () => new Response(null, { status: 404 }), 1],
+    ['HTTP 503', () => new Response(null, { status: 503 }), 2],
+    ['HTTP 429', () => new Response(null, { status: 429, headers: { 'retry-after': '0' } }), 2],
+  ] as const)('keeps ungrouped counts with a notice after %s', async (_label, failure, reads) => {
+    vi.useFakeTimers();
+    const calls = publisher({
+      [`${doc}.json`]: graph.clone(),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: failure,
+    });
+    const call = documentResult();
+    await vi.runAllTimersAsync();
+    const result = await call;
+    expect(result.relation_counts).toEqual(ungrouped);
+    expect(result.notices).toContain(ungroupedNotice);
+    expect(calls.filter(({ pathname }) => pathname === `${referencesUrl}/1`)).toHaveLength(reads);
+  });
+
+  it('keeps ungrouped counts without a website ID and uses the history record ID when requested', async () => {
+    const calls = publisher({
+      [`${doc}.json`]: graph.clone(),
+      [`${doc}/xml`]: new Response(null, { status: 404 }),
+      [`/api/document${doc}`]: websiteDocument(accession),
+      [`${referencesUrl}/1`]: groups.clone(),
+    });
+    const withoutId = await documentResult();
+    expect(withoutId.relation_counts).toEqual(ungrouped);
+    expect(withoutId.notices).toContain(ungroupedNotice);
+    expect(calls.map(({ pathname }) => pathname)).toEqual([`${doc}.json`, `${doc}/xml`]);
+    const withHistory = await documentResult({ include: ['bill_history'] });
+    expect(withHistory.relation_counts).toEqual(grouped);
+    expect(withHistory.notices).not.toContain(ungroupedNotice);
+  });
+
+  it('settles a hung group read at the 10 second budget with ungrouped counts', async () => {
+    vi.useFakeTimers();
+    const graphRecord = graph.clone();
+    stubHttp((url, init) => {
+      if (url.pathname === `${doc}.json`) return graphRecord.clone();
+      if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      return hung(init);
+    });
+    let settled = false;
+    const call = documentResult().finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    const result = await call;
+    expect(result.relation_counts).toEqual(ungrouped);
+    expect(result.notices).toContain(ungroupedNotice);
+  });
+
+  it('leaves the group read to a concurrent relation call when the budget ends its own wait', async () => {
+    vi.useFakeTimers();
+    const graphRecord = graph.clone();
+    let answer: (() => void) | undefined;
+    const calls = stubHttp((url, init) => {
+      if (url.pathname === `${doc}.json`) return graphRecord.clone();
+      if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      if (url.pathname !== `${referencesUrl}/1`) throw new Error(`Unexpected request: ${url}`);
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        answer = () => resolve(groups.clone());
+      });
+    });
+    const groupReads = () => calls.filter(({ pathname }) => pathname === `${referencesUrl}/1`);
+    let documentSettled = false;
+    const documentCall = documentResult().finally(() => {
+      documentSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(groupReads()).toHaveLength(1);
+    let relationsSettled = false;
+    const relationsCall = runToolContract(getRelationsTool, {
+      document: doc,
+      relation: 'subordinate',
+      status: 'all',
+    }).finally(() => {
+      relationsSettled = true;
+    });
+    await vi.advanceTimersByTimeAsync(8_900);
+    expect(documentSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(documentSettled).toBe(true);
+    expect(relationsSettled).toBe(false);
+    const fallback = await documentCall;
+    expect(fallback.relation_counts).toEqual(ungrouped);
+    expect(fallback.notices).toContain(ungroupedNotice);
+
+    if (!answer) throw new Error('Expected the pending group read.');
+    answer();
+    expect(getRelationsTool.output.parse(output(await relationsCall))).toMatchObject({
+      coverage: { source: 'website_references', completeness: 'exact' },
+      total: 2,
+      relations: [
+        { eli_path: subordinateRule, relation: 'subordinate' },
+        { eli_path: otherRule, relation: 'subordinate' },
+      ],
+    });
+    const later = await documentResult();
+    expect(later.relation_counts).toEqual(grouped);
+    expect(later.notices).not.toContain(ungroupedNotice);
+    expect(groupReads()).toHaveLength(1);
+  });
+
+  it('fails with the caller’s cancellation during the group read', async () => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const graphRecord = graph.clone();
+    stubHttp((url, init) => {
+      if (url.pathname === `${doc}.json`) return graphRecord.clone();
+      if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      started.resolve();
+      return hung(init);
+    });
+    const pending = runToolContract(
+      getDocumentTool,
+      { document: doc },
+      { context: { signal: controller.signal } },
+    );
+    await started.promise;
+    controller.abort();
+    const result = await pending;
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+    expect(rendered(result).join('\n')).toMatch(/aborted/i);
+  });
 });

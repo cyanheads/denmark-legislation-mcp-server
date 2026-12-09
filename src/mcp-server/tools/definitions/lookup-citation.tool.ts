@@ -24,7 +24,7 @@ export const lookupCitationTool = tool('dklaw_lookup_citation', {
           .string()
           .refine((citation) => citation.trim().length > 0, 'Citation must not be blank.')
           .describe(
-            'ELI link, accession, Danish dated citation or exact popular title, optionally followed by a § address.',
+            'ELI link, accession, Danish dated citation, Ombudsman citation such as FOU nr 2026.2, or exact popular title, optionally followed by a § address.',
           ),
       )
       .min(1)

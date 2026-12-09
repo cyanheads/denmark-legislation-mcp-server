@@ -16,7 +16,12 @@ import {
   type Eli,
   eliSchema,
 } from './document-summary.js';
-import { type Identifier, isRoutedIdentifier, parseIdentifier } from './identifier.js';
+import {
+  type ExplicitIdentifier,
+  type Identifier,
+  isRoutedIdentifier,
+  parseIdentifier,
+} from './identifier.js';
 import { type EliMetadata, metadata } from './metadata.js';
 
 const notFoundGuidance =
@@ -91,7 +96,7 @@ async function anchor(
   load = metadata,
 ): Promise<ResolvedAnchor> {
   request.signal.throwIfAborted();
-  let key: string;
+  let target: string | ExplicitIdentifier;
   let websiteDocument: DocumentSummary | undefined;
   if (identifier.kind === 'title') {
     const current = await search(
@@ -118,13 +123,13 @@ async function anchor(
     const [hit] = result.documents;
     if (!hit) throw sourceUnavailable('Retsinformation reported a title match without a document.');
     websiteDocument = documentSummarySchema.parse(hit);
-    key = hit.eli_path;
+    target = hit.eli_path;
   } else {
     if (!isRoutedIdentifier(identifier))
       return { found: false, reason: 'not_found', guidance: notFoundGuidance };
-    key = identifier.path;
+    target = identifier;
   }
-  const graph = await load(key, request);
+  const graph = await load(target, request);
   if (!graph) {
     if (websiteDocument)
       throw sourceUnavailable(
@@ -294,6 +299,13 @@ type Lookup =
     })
   | CitationMiss;
 
+/** Batch key; citations that share a read path but verify different type codes stay distinct. */
+function readKey(identifier: ExplicitIdentifier): string {
+  return 'typeCodes' in identifier
+    ? `${identifier.path} ${identifier.typeCodes.join(',')}`
+    : identifier.path;
+}
+
 /** Resolve each citation in order and reuse source work shared by batch members. */
 export function lookupCitations(
   citations: readonly string[],
@@ -302,11 +314,12 @@ export function lookupCitations(
   const reads = new Map<string, Promise<Lookup>>();
   const canonical = new Map<string, Promise<EliMetadata | null>>();
   const sameAct = consolidationLineage(request);
-  function load(eli: string | Eli, context: RequestContext) {
-    const key = typeof eli === 'string' ? eli : eli.eli_path;
+  function load(target: string | Eli | ExplicitIdentifier, context: RequestContext) {
+    const key =
+      typeof target === 'string' ? target : 'kind' in target ? readKey(target) : target.eli_path;
     const cached = canonical.get(key);
     if (cached) return cached;
-    const pending = metadata(eli, context);
+    const pending = metadata(target, context);
     canonical.set(key, pending);
     return pending;
   }
@@ -336,7 +349,7 @@ export function lookupCitations(
       const key =
         identifier.kind === 'title'
           ? `title:${identifier.title.toLocaleLowerCase('da')}`
-          : identifier.path;
+          : readKey(identifier);
       let pending = reads.get(key);
       if (!pending) {
         pending = lookup(identifier);

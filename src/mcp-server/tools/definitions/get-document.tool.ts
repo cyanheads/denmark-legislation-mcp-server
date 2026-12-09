@@ -31,11 +31,13 @@ import {
 import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
+const argumentList = new Intl.ListFormat('en', { type: 'conjunction' });
+
 /** Get document metadata and the selectors needed to read its publisher text. */
 export const getDocumentTool = tool('dklaw_get_document', {
   title: 'Get Danish legal document',
   description:
-    'Read Retsinformation metadata, source links, pending amendments, and section selectors. Request outline provisions for a page of exact provision selectors. Use the returned canonical ELI as document and version as_given to continue paging or read text with dklaw_get_provisions. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
+    'Read Retsinformation metadata, source links, pending amendments, and section selectors. Request outline provisions for a page of exact provision selectors, or outline none to omit the outline. Use the returned canonical ELI as document and version as_given to continue paging or read text with dklaw_get_provisions. Choose current to follow verified consolidation links and include bill_history to retrieve parliamentary steps when available.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     document: documentInput,
@@ -50,28 +52,28 @@ export const getDocumentTool = tool('dklaw_get_document', {
       .optional()
       .describe('Include website parliamentary history and the historical cause if reported.'),
     outline: z
-      .enum(['sections', 'provisions'])
+      .enum(['sections', 'provisions', 'none'])
       .default('sections')
       .describe(
-        'Show section selectors by default, or page exact provision selectors. Provision mode includes sections only on the unscoped first page.',
+        'Show section selectors by default, page exact provision selectors with provisions, or omit the outline with none. Provision mode includes sections only on the unscoped first page.',
       ),
     section_selector: z
       .string()
       .trim()
       .optional()
       .describe(
-        'In provision mode, limit results to descendants of this revision’s section selector.',
+        'Provision mode only. Limit results to descendants of this revision’s section selector.',
       ),
     offset: z
       .int()
       .nonnegative()
       .optional()
-      .describe('Zero-based provision row offset, default zero.'),
+      .describe('Provision mode only. Zero-based provision row offset, default zero.'),
     limit: z
       .int()
       .positive()
       .optional()
-      .describe('Provision rows per page, default 25 and capped at 100.'),
+      .describe('Provision mode only. Provision rows per page, default 25 and capped at 100.'),
   }),
   output: getDocumentResult,
   errors: [
@@ -116,13 +118,21 @@ export const getDocumentTool = tool('dklaw_get_document', {
   ],
   async handler(input, ctx) {
     const { offset, limit, section_selector: sectionSelector } = input;
-    if (
-      input.outline === 'sections' &&
-      (offset !== undefined || limit !== undefined || sectionSelector)
-    ) {
+    const supplied = [
+      ...(sectionSelector ? ['section_selector'] : []),
+      ...(offset !== undefined ? ['offset'] : []),
+      ...(limit !== undefined ? ['limit'] : []),
+    ];
+    if (input.outline !== 'provisions' && supplied.length > 0) {
+      const names = argumentList.format(supplied);
       throw ctx.fail(
         'invalid_outline_request',
-        'Use provision mode for outline paging or section scope.',
+        `Only outline: "provisions" accepts ${names}; this call requested outline: "${input.outline}".`,
+        {
+          recovery: {
+            hint: `Send outline: "provisions" to page provision rows with ${names}, or remove ${names} to keep outline: "${input.outline}".`,
+          },
+        },
       );
     }
     const section = sectionSelector ? parseVersionedSelector(sectionSelector) : null;
@@ -150,7 +160,7 @@ export const getDocumentTool = tool('dklaw_get_document', {
       );
     }
     const lexDania =
-      source.tree && source.parsed?.kind === 'lex_dania'
+      input.outline !== 'none' && source.tree && source.parsed?.kind === 'lex_dania'
         ? getOutline(
             source.tree,
             input.outline === 'provisions'
@@ -164,19 +174,38 @@ export const getDocumentTool = tool('dklaw_get_document', {
           )
         : undefined;
     if (source.parsed?.kind === 'legacy_text' && section) {
-      throw ctx.fail('invalid_outline_request', 'Legacy text does not have section selectors.');
+      throw ctx.fail(
+        'invalid_outline_request',
+        'The section_selector argument does not apply to legacy text, which has no sections.',
+        {
+          recovery: {
+            hint: 'Remove section_selector, and read the legacy text with dklaw_get_provisions and selector: "body".',
+          },
+        },
+      );
     }
     if (lexDania) identity.notices.push(...lexDania.notices);
     const outline =
-      lexDania?.outline ??
-      (source.parsed?.kind === 'legacy_text'
-        ? { kind: 'legacy_text' as const, guidance: legacyTextGuidance }
-        : {
-            kind: 'unavailable' as const,
+      input.outline === 'none'
+        ? {
+            kind: 'none' as const,
             guidance:
-              'Retry the outline later or use dklaw_get_provisions to check for readable website text.',
-          });
-    const amendments = await pendingAmendments(graph, source.parsed, request, identity.notices);
+              'Request outline: "sections" for section selectors or outline: "provisions" for provision rows.',
+          }
+        : (lexDania?.outline ??
+          (source.parsed?.kind === 'legacy_text'
+            ? { kind: 'legacy_text' as const, guidance: legacyTextGuidance }
+            : {
+                kind: 'unavailable' as const,
+                guidance:
+                  'Retry the outline later or use dklaw_get_provisions to check for readable website text.',
+              }));
+    const xmlId = source.parsed?.metadata.website_id;
+    const [amendments, counts] = await Promise.all([
+      pendingAmendments(graph, source.parsed, request, identity.notices),
+      relationCounts(graph, xmlId && xmlId > 0 ? xmlId : website?.id, request),
+    ]);
+    identity.notices.push(...counts.notices);
     const parliamentary = source.parsed?.metadata.parliamentary;
     return {
       ...identity,
@@ -190,7 +219,7 @@ export const getDocumentTool = tool('dklaw_get_document', {
       outline,
       ...lexDania?.page,
       pending_amendments: amendments,
-      relation_counts: relationCounts(graph),
+      relation_counts: counts.relation_counts,
       links: graph.links,
       ...(includeHistory && parliamentaryHistory(website, identity.notices)),
       ...(parliamentary && { parliamentary_metadata: parliamentary }),

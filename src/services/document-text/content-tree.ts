@@ -61,14 +61,33 @@ export interface ContentTree {
 export const headingKinds = new Set(['Bog', 'Afsnit', 'Kapitel']);
 export const annexKinds = new Set(['Bilag', 'BilagTilBemaerkninger']);
 export const commencementKinds = new Set(['Ikraft', 'IkraftCentreretParagraf']);
+/**
+ * The LexDania elements a `§` labels: an ordinary section, an amending section (every section of
+ * an amending act, and an act's amendments to other laws), and a commencement section.
+ */
+const provisionKinds = new Set([
+  'Paragraf',
+  'AendringCentreretParagraf',
+  'IkraftCentreretParagraf',
+]);
+/**
+ * Subtrees outside the main body. `Ikraft` blocks restate historical commencement sections whose
+ * `localId` can repeat a main-body section, while a top-level `IkraftCentreretParagraf` is the
+ * document's own commencement section and stays addressable.
+ */
 const nonMainKinds = new Set([
   ...annexKinds,
-  ...commencementKinds,
+  'Ikraft',
   'Bemaerkninger',
   'AendringNyTekst',
   'Nota',
   'Table',
 ]);
+
+/** A main-body section that `§` addresses and provision outlines reach. */
+export function isMainProvision({ node, addressable }: LocatedNode): boolean {
+  return addressable && provisionKinds.has(node.kind);
+}
 
 /** Index the canonical stream once, keeping separators between rather than inside neighboring blocks. */
 export function buildContentTree(
