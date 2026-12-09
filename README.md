@@ -81,7 +81,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_relations` <sub>tool</sub>
 
 - `document` read as supplied, without consolidation traversal. `relation` picks one of `changed_by`, `consolidated_by`, `consolidates`, `changes`, `subordinate`, `decision`, `ombudsman`, `basis_for`, `based_on`, `commences`, `commenced_by`, `shares_eu_implementation`, `publication_exemption_reference`, `shares_eu_reference`, `follows_up` or `followed_up_by`. Omit it for every group in that order. `offset` / `limit` default 25, capped at 100
-- A decision or Ombudsman record’s `based_on` row includes `provisions` when the publisher identifies the §§ it concerns. Follow `followed_up_by` from an Ombudsman opinion to its follow-up, or `follows_up` to return to the opinion.
+- A decision or Ombudsman record’s `based_on` row includes `provisions` when the publisher identifies the §§ it concerns. Follow `followed_up_by` from an Ombudsman opinion, an inspection case or an own-initiative inquiry to its follow-up, or `follows_up` to return to the case.
 - `status` `current` (default) keeps only current subordinate rules and `basis_for` links; `all` adds historical and unclassified ones. Rows carry `relation`, the amending `paragraph` where reported, and their `source`; `coverage.completeness` turns `partial` when a typed group can't be established, with `relation: "basis_for"` as the fallback
 
 ---
