@@ -5,6 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { matchNames } from './match-names.js';
 
 /** A ministry or authority selectable in website search. */
 export const ministryReferenceSchema = z.object({
@@ -13,10 +14,10 @@ export const ministryReferenceSchema = z.object({
 });
 type MinistryReference = z.infer<typeof ministryReferenceSchema>;
 
-/** Search filter accepting the authority's exact name or numeric ID. */
+/** Search filter accepting the authority's name or numeric ID. */
 export const ministryFilterSchema = z
   .union([
-    z.string().trim().describe('Exact Danish ministry name or numeric ID from topic ministries.'),
+    z.string().trim().describe('Danish ministry name or numeric ID from topic ministries.'),
     z.int().describe('Numeric website ministry ID from topic ministries.'),
   ])
   .optional();
@@ -59,17 +60,21 @@ export const ministries = snapshot.map(([id, name]) => ({ id, name }));
 
 /** Resolve a known ministry name or numeric search ID. */
 export function resolveMinistry(value: string | number): MinistryReference {
-  const key = String(value).trim().toLowerCase().normalize('NFC');
-  const ministry = ministries.find(
-    ({ id, name }) => String(id) === key || name.toLowerCase() === key,
-  );
-  if (!ministry) {
-    throw validationError('Unknown ministry. Use an ID or exact name from dklaw_list_reference.', {
+  const key = String(value).trim();
+  const matches = /^\d+$/u.test(key)
+    ? ministries.filter(({ id }) => String(id) === key)
+    : matchNames(ministries, key);
+  const [ministry] = matches;
+  if (ministry && matches.length === 1) return ministry;
+  throw validationError(
+    matches.length > 1
+      ? 'The ministry name is ambiguous. Use a numeric ID from dklaw_list_reference.'
+      : 'Unknown ministry. Use an ID or exact name from dklaw_list_reference.',
+    {
       reason: 'invalid_filter',
       recovery: {
         hint: 'Call dklaw_list_reference with topic ministries and use an ID or exact name.',
       },
-    });
-  }
-  return ministry;
+    },
+  );
 }

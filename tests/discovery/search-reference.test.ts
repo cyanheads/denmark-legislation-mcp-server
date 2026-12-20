@@ -4,6 +4,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect, it, vi } from 'vitest';
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
+import { matchNames } from '@/services/reference/match-names.js';
 import {
   expectFailure,
   origin,
@@ -96,6 +97,195 @@ it('passes repeated type keys, normalizes filters and exposes the second page', 
     documents: [{ eli_path: '/eli/lta/1999/3' }],
   });
   expect(rendered(second).join('\n')).toContain('"next_page": null');
+});
+
+it.each([
+  'not and or',
+  'a NOT"b"',
+  '"a"NOT b',
+  'a NOT*',
+  'a\uFEFFNOT\uFEFFb',
+  'a && b',
+  'a || -b',
+  'a||b',
+  'a -- b',
+  'a AND +"x"',
+  'NOTAT AND AND-ord',
+  'a-',
+  'a - b',
+  'a +- b',
+  'a+-b',
+  'a -b',
+  'a AND -b',
+  'a OR +b',
+  'a*',
+  'a~',
+  '~a',
+  'a ~ b',
+  '~"lov"',
+  'a OR ~"b"',
+  '"a" AND ~"b"',
+  'a AND ~"b',
+  'a ~ ~"b"',
+  'a ~ ~b',
+  'a ~ ~1',
+  '"a ~ ~ b"',
+  'a +~"b"',
+  '-~"skat"',
+  'a +~b',
+  'a -~1',
+  'a + ~ b',
+  'a ~',
+  'a ~1',
+  '"x NOT y" OR "AND"',
+  '"a OR',
+  '"---"',
+  "‘Lov’ 'om' EU's",
+])('forwards supported search syntax unchanged: %s', async (query) => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const result = await runToolContract(searchDocumentsTool, { query });
+  expect(calls.map((url) => url.searchParams.get('t'))).toEqual([query]);
+  expect(result.structuredContent).toMatchObject({ total: 0, applied_filters: { query } });
+  expect(rendered(result).join('\n')).toContain(JSON.stringify(query));
+});
+
+it('keeps unexplained search failures retryable by the caller', async () => {
+  const calls = stubHttp(() =>
+    Response.json({ isError: true, resultCount: 0, pageCount: 0, documents: [] }),
+  );
+  const result = await runToolContract(searchDocumentsTool, { query: 'lov AND skat', page: 1 });
+  expectFailure(result, JsonRpcErrorCode.ServiceUnavailable, 'source_unavailable', 'Retry later');
+  expect(calls.map((url) => url.searchParams.get('page'))).toEqual(['1', '0']);
+});
+
+it.each(['“”', '„“', '””', '‟”', '»«', '«»'])('normalizes %s before validation', async (marks) => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const query = `${marks[0]}x NOT y${marks[1]} AND »behandling af persondata«`;
+  const normalized = '"x NOT y" AND "behandling af persondata"';
+  const result = await runToolContract(searchDocumentsTool, { query, popular_title: '»Lov«' });
+  expect(calls.map((url) => url.searchParams.get('t'))).toEqual([normalized]);
+  expect(calls[0]?.searchParams.get('pttl')).toBe('»Lov«');
+  expect(result.structuredContent).toMatchObject({ applied_filters: { query: normalized } });
+  expect(rendered(result).join('\n')).toContain(JSON.stringify(normalized));
+});
+
+it.each([
+  'persondata NOT behandling',
+  'NOT a',
+  'a NOT',
+  'a\tNOT\nb',
+  'a +NOT',
+  'a\u0085NOT\u0085b',
+  'a +AND b',
+  'a -OR b',
+  'a --- b',
+  '&& a',
+  'a ||',
+  'a AND || b',
+  'a && OR b',
+  'AND a',
+  'OR a',
+  'databeskyttelse AND',
+  'a OR',
+  'a AND AND b',
+  'a AND OR b',
+  'a OR AND b',
+  'a OR OR b',
+  'AND OR',
+  '»AND« OR',
+  'a AND\u00a0OR b',
+  '+-term',
+  '-+term',
+  '++term',
+  '--term',
+  'a --"b c"',
+  'a -',
+  'a +',
+  'a --',
+  '---',
+  '+',
+  '-',
+  '+ -',
+  'NOT',
+  'AND',
+  'OR',
+  '~',
+  'a + ~',
+  'a -~',
+  'a ~ ~',
+  '~ "lov"',
+  'a ~ ~ b',
+  'a ~ ~ "b"',
+  'a +~ b',
+  'a -~ b',
+  'a AND ~ b',
+])('rejects malformed operators before fetching: %s', async (query) => {
+  const calls = stubHttp(() =>
+    Response.json({ isError: true, resultCount: 0, pageCount: 0, documents: [] }),
+  );
+  const result = await runToolContract(searchDocumentsTool, { query });
+  expectFailure(result, JsonRpcErrorCode.ValidationError, 'invalid_filter', 'search_syntax');
+  expect(rendered(result).join('\n')).toContain('dklaw_list_reference');
+  if (query.includes('NOT')) expect(rendered(result).join('\n')).toContain('-term');
+  expect(calls).toEqual([]);
+});
+
+it.each(['‐', '‑', '–', '—', '−'])('resolves pasted names with %s in search', async (dash) => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const result = await runToolContract(searchDocumentsTool, {
+    ministry: `Udlændinge${dash}  og Integrationsministeriet`,
+    document_types: [
+      `Egen drift${dash}projekter`,
+      `Opfølgning til egen drift${dash}projekter`,
+      'Abent brev',
+      'Stór  vejledning',
+    ],
+  });
+  expect(calls[0]?.searchParams.get('r')).toBe('168');
+  expect(calls[0]?.searchParams.getAll('dt')).toEqual(['340', '350', '130', '1490']);
+  expect(result.structuredContent).toMatchObject({
+    applied_filters: {
+      ministry: 'Udlændinge- og Integrationsministeriet',
+      ministry_id: 168,
+      document_type_ids: [340, 350, 130, 1490],
+    },
+  });
+  expect(rendered(result).join('\n')).toContain('Udlændinge- og Integrationsministeriet');
+});
+
+it('shows phrase delimiters and exclusion syntax in the search reference', async () => {
+  const result = await runToolContract(listReferenceTool, { topic: 'search_syntax' });
+  const text = rendered(result).join('\n');
+  for (const example of ['»behandling af persondata«', 'NOT', '-term']) {
+    expect(text).toContain(example);
+    expect(JSON.stringify(result.structuredContent)).toContain(example);
+  }
+});
+
+it.each([
+  { ministry: 'Udlændinge-  og Integrationsministeriet', id: 168 },
+  { ministry: 'Justi\u0301tsministeriet', id: 1 },
+])('matches unambiguous ministry spellings: $ministry', async ({ ministry, id }) => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const result = await runToolContract(searchDocumentsTool, { ministry });
+  expect(calls[0]?.searchParams.get('r')).toBe(String(id));
+  expect(result.structuredContent).toMatchObject({ applied_filters: { ministry_id: id } });
+});
+
+it.each([
+  { ministry: 'Udlandinge- og Integrationsministeriet' },
+  { document_types: ['Afgorelse'] },
+])('keeps distinct Danish letters in names: %j', async (input) => {
+  const calls = stubHttp(() => Response.error());
+  const result = await runToolContract(searchDocumentsTool, input);
+  expectFailure(result, JsonRpcErrorCode.ValidationError, 'invalid_filter', 'dklaw_list_reference');
+  expect(calls).toEqual([]);
+});
+
+it('prefers exact spellings and keeps ambiguous folded matches distinct', () => {
+  const entries = [{ name: 'Åbent', aliases: ['Åbent'] }, { name: 'Abent' }];
+  expect(matchNames(entries, 'A\u030abent')).toEqual([{ name: 'Åbent', aliases: ['Åbent'] }]);
+  expect(matchNames(entries, 'Ábent')).toHaveLength(2);
 });
 
 it('keeps Lov case-insensitive and distinct from amending acts', async () => {

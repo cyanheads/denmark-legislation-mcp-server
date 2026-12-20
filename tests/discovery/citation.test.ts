@@ -6,7 +6,7 @@ import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.too
 import { listReferenceTool } from '@/mcp-server/tools/definitions/list-reference.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import { searchDocumentsTool } from '@/mcp-server/tools/definitions/search-documents.tool.js';
-import { parseIdentifier } from '@/services/eli/identifier.js';
+import { parseEli, parseIdentifier } from '@/services/eli/identifier.js';
 import { parseCitation } from '@/services/eli/resolve.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
 import { eli, output, publisher, websiteDocument } from '../document-graph/publisher-fixture.js';
@@ -338,6 +338,18 @@ it('offers full-text search after an exact popular-title search misses', async (
   expect(calls.map((url) => url.searchParams.get('pttl'))).toEqual(['Ukendtloven']);
 });
 
+it('requires rooted paths in publisher records and preserves a real leap day in citations', () => {
+  expect(parseEli('eli/lta/2018/502')).toBeNull();
+  expect(parseEli('/eli/lta/2018/502')).toEqual({
+    eli_path: '/eli/lta/2018/502',
+    eli_uri: `${origin}/eli/lta/2018/502`,
+  });
+  expect(parseIdentifier('BEK nr 77 af 29.2.2024')).toMatchObject({
+    kind: 'dated',
+    path: '/eli/regel/bek/2024/02/29/77',
+  });
+});
+
 it('normalizes new citation spellings before verifying the published identity', async () => {
   const path = '/eli/lta/2018/502';
   const alias = '/eli/regel/lov/2018/05/23/502';
@@ -361,6 +373,11 @@ it('normalizes new citation spellings before verifying the published identity', 
     'lov nr. 502 af 23/5/2018 § 4 a, stk. 2',
     'lov nr. 502 af 23/05/2018',
     'lov nr. 502 af 2018-05-23',
+    'lov nr. 502 af 23-5-2018',
+    'lov nr. 502 af 23-05-2018',
+    'eli/lta/2018/502',
+    ' ELI/LTA/2018/502/dan/xml ',
+    'eli/regel/lov/2018/5/23/502',
     'retsinformation.dk/eli/lta/2018/502',
     'WWW.RETSINFORMATION.DK/eli/lta/2018/502/dan/xml',
   ];
@@ -368,6 +385,9 @@ it('normalizes new citation spellings before verifying the published identity', 
     'lov nr. 502 af 2018-05-3',
     'lov nr. 502 af 29/2/2018',
     'lov nr. 502 af 23/5.2018',
+    'lov nr. 502 af 23-5/2018',
+    'lov nr. 502 af 23.5-2018',
+    'lov nr. 502 af 29-2-2018',
     'retsinformation.dk.example.org/eli/lta/2018/502',
     'elsewhere.dk/eli/lta/2018/502',
     'www.retsinformation.dk:443/eli/lta/2018/502',
@@ -400,6 +420,7 @@ it('normalizes new citation spellings before verifying the published identity', 
     [alias, path, wrongNumber].map((value) => `${value}.json`).sort(),
   );
   const reference = await runToolContract(listReferenceTool, { topic: 'identifiers' });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
   expect(reference.structuredContent).toMatchObject({
     entries: expect.arrayContaining([
       expect.objectContaining({
@@ -413,7 +434,53 @@ it('normalizes new citation spellings before verifying the published identity', 
     ]),
   });
   expect(rendered(reference).join('\n')).toContain('YYYY-MM-DD');
+  expect(rendered(reference).join('\n')).toContain('D-M-YYYY');
+  expect(rendered(reference).join('\n')).toContain('eli/lta/2018/502');
 });
+
+it.each([
+  ['eli/fob/2019/0501', { kind: 'canonical', path: '/eli/fob/2019/0501' }],
+  ['eli/ft/202312l00079', { kind: 'canonical', path: '/eli/ft/202312L00079' }],
+  ['eli/accn/a20240028929', { kind: 'accession', path: '/eli/accn/A20240028929' }],
+  ['LBK nr 289 af 8-3-2024', { kind: 'dated', path: '/eli/regel/lbk/2024/03/08/289' }],
+  ['LBK nr 289 af 08-3-2024', { kind: 'dated', path: '/eli/regel/lbk/2024/03/08/289' }],
+  ['LBK nr 289 af 8-03-2024', { kind: 'dated', path: '/eli/regel/lbk/2024/03/08/289' }],
+] as const)('parses %s as an explicit identifier', (input, expected) => {
+  expect(parseIdentifier(input)).toMatchObject(expected);
+});
+
+it('rejects malformed bare ELI paths without a title search', async () => {
+  const citations = [
+    'eli/',
+    'eli//lta/2018/502',
+    'eli/lta/2018/502?format=xml',
+    'eli/lta/2018/502/unknown',
+  ];
+  const calls = stubHttp(() => Response.error());
+  const result = await runToolContract(lookupCitationTool, { citations });
+  expect(output(result)).toMatchObject({
+    results: citations.map((citation) => ({
+      citation,
+      found: false,
+      reason: 'invalid_identifier',
+    })),
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  expect(calls).toEqual([]);
+});
+
+it.each(['eli/lta/2018/502', 'LBK nr 289 af 08-03-2024'])(
+  'offers direct lookup for %s without rewriting the full-text query',
+  async (query) => {
+    const calls = stubHttp(() => searchResponse([], 0, 25));
+    const result = await runToolContract(searchDocumentsTool, { query });
+    expect(calls.map((url) => url.searchParams.get('t'))).toEqual([query]);
+    expect(result.structuredContent).toMatchObject({
+      notices: expect.arrayContaining([expect.stringContaining('dklaw_lookup_citation')]),
+    });
+    expect(rendered(result).join('\n')).toContain('dklaw_lookup_citation');
+  },
+);
 
 it('returns out-of-range ELI misses without requesting the publisher shell', async () => {
   vi.useFakeTimers();
@@ -425,6 +492,8 @@ it('returns out-of-range ELI misses without requesting the publisher shell', asy
     '/eli/lta/1599/289',
     '/eli/fob/2200/0501',
     '/eli/regel/lov/2205/01/01/289',
+    'eli/lta/2205/289',
+    'LBK nr 289 af 1-1-2205',
   ];
   const calls = stubHttp(
     () => new Response('<html></html>', { headers: { 'content-type': 'text/html' } }),
@@ -947,6 +1016,8 @@ describe('rule, decision, and Ombudsman short-name citations', () => {
         'VEJ nr 99999 af 02/07/2018',
         'KEN nr 10354 af 17/11/2026',
         '/eli/afgoerelse/ken/2026/11/17/10354',
+        'KEN nr 10354 af 17-11-2026 § 2',
+        'eli/afgoerelse/ken/2026/11/17/10354',
         '/eli/regel/lovh/2015/5/4/573',
         'DSK nr 9338 af 19/06/2003 § 2',
         'BKI nr 3 af 25/06/2026',
@@ -959,6 +1030,8 @@ describe('rule, decision, and Ombudsman short-name citations', () => {
         { found: false, reason: 'not_found' },
         { found: false, reason: 'not_found' },
         { found: true, document: { eli_path: decision, type: { code: 'KEN' } } },
+        { found: true, document: { eli_path: decision } },
+        { found: true, provision: '§ 2', document: { eli_path: decision } },
         { found: true, document: { eli_path: decision } },
         { found: true, document: { eli_path: act, signed_on: '2015-05-04' } },
         { found: true, provision: '§ 2', document: { eli_path: consolidation } },

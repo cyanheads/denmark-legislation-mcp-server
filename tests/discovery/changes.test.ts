@@ -180,6 +180,29 @@ it('narrows an old publication window when the equivalent ascending index exceed
   ]);
 });
 
+it('uses canonical filters for both publication counts and the page', async () => {
+  const calls = stubHttp(({ searchParams }) => {
+    const rows = searchParams.get('dl') === '1999-12-31T00:00:00' ? [publication(1)] : [];
+    return searchResponse(rows, rows.length, Number(searchParams.get('ps')));
+  });
+  const result = await runToolContract(trackChangesTool, {
+    ...yearEnd,
+    ministry: 'Justítsministeriet',
+    document_types: ['Egen drift‑projekter', 'Opfølgning  til egen drift—projekter', 'Lov'],
+    classification: 'ombudsman',
+  });
+  expect(result.structuredContent).toMatchObject({
+    total: 1,
+    applied_filters: { ministry: 'Justitsministeriet', document_type_ids: [340, 350] },
+  });
+  expect(rendered(result)).toEqual([JSON.stringify(result.structuredContent, null, 2)]);
+  expect(calls).toHaveLength(3);
+  for (const { searchParams } of calls) {
+    expect(searchParams.get('r')).toBe('1');
+    expect(searchParams.getAll('dt')).toEqual(['340', '350']);
+  }
+});
+
 it('expands BEK once and echoes the effective publication type IDs', async () => {
   const calls = stubHttp(() => searchResponse([], 0, 1));
   const result = await runToolContract(trackChangesTool, {

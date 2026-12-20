@@ -39,7 +39,7 @@ const filterFields = {
         .trim()
         .min(1)
         .describe(
-          'Result or routing code, exact Danish type name, or BEK for ordinary, amending and commencement orders.',
+          'Result or routing code, Danish type name or alias, or BEK for ordinary, amending and commencement orders. Names tolerate dash, spacing and accent differences.',
         ),
     )
     .min(1)
@@ -64,7 +64,7 @@ export const trackChangesTool = tool('dklaw_track_changes', {
   input: z.object({
     ...filterFields,
     ministry: ministryFilterSchema.describe(
-      'Filter publications by one ministry or authority from dklaw_list_reference with topic ministries.',
+      'Filter publications by ministry name or ID from dklaw_list_reference with topic ministries. Names tolerate dash, spacing and accent differences.',
     ),
     medium: z
       .preprocess(

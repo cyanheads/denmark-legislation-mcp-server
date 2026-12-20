@@ -36,9 +36,10 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'canonical_eli',
     grammar:
-      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. Positive fob numbers can include leading zeroes. Use /eli/ft/{accession} for Folketing documents. Full links and links without a scheme on retsinformation.dk or www.retsinformation.dk accept recognized format suffixes.',
+      'Use /eli/{medium}/{year}/{number} for lta, ltb, ltc, mt, retsinfo, and fob. The initial slash is optional on all eli/ paths, including aliases. Positive fob numbers can include leading zeroes. Use /eli/ft/{accession} for Folketing documents. Full links and links without a scheme on retsinformation.dk or www.retsinformation.dk accept recognized format suffixes.',
     examples: [
       '/eli/lta/2024/289',
+      'eli/lta/2018/502',
       'https://www.retsinformation.dk/eli/lta/2024/289',
       '/eli/ft/202312L00079',
       '/eli/fob/2026/10',
@@ -65,10 +66,11 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'danish_citation',
     grammar:
-      'Send a type, number, and signing date. Rule types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, CIR1H, CIR1Æ, and or anordning, ABK or anordningsbekendtgørelse, CIS or cirkulæreskrivelse, VEJ or vejledning, SKR or skrivelse, ANG, ÅBR, BKI, FIN, LTB, and DSK. Decision types are KEN, AFG, UDT, and DOM. Use a Danish month name, D/M/YYYY, D.M.YYYY, or YYYY-MM-DD. With slashes or dots, either day or month can have a leading zero. Add a terminal § address to retrieve a reusable provision address.',
+      'Send a type, number, and signing date. Rule types are lov, LBK or lovbekendtgørelse, bek or bekendtgørelse, cir or cirkulære, CIR1H, CIR1Æ, and or anordning, ABK or anordningsbekendtgørelse, CIS or cirkulæreskrivelse, VEJ or vejledning, SKR or skrivelse, ANG, ÅBR, BKI, FIN, LTB, and DSK. Decision types are KEN, AFG, UDT, and DOM. Use a Danish month name, D/M/YYYY, D.M.YYYY, D-M-YYYY, or YYYY-MM-DD. In day-first dates, either day or month can have a leading zero. Use the same separator throughout. Add a terminal § address to retrieve a reusable provision address.',
     examples: [
       'lov nr. 502 af 23. maj 2018',
       'LBK nr 289 af 08/03/2024',
+      'LBK nr 289 af 8-3-2024',
       'LBK nr 289 af 8.3.2024 § 1',
       'VEJ nr 9538 af 02/07/2018',
       'KEN nr 10354 af 17/11/2026',
@@ -91,18 +93,20 @@ const searchSyntax: z.infer<typeof grammarSchema>[] = [
   {
     form: 'boolean',
     grammar:
-      'Space-separated terms match any term by default, as with OR. Use AND to require both terms.',
+      'Space-separated terms match any term by default, as with OR. Use AND to require both terms. Put uppercase AND or OR between terms or phrases. Standalone uppercase NOT is unsupported. Use -term to exclude a word.',
     examples: ['persondata behandling', 'persondata OR behandling', 'persondata AND behandling'],
   },
   {
     form: 'required_or_excluded_term',
-    grammar: 'Prefix a term with + to require it or - to exclude it.',
+    grammar:
+      'Prefix a term with + to require it or - to exclude it. Use a single sign attached to the term.',
     examples: ['+persondata +behandling', 'behandling -persondata'],
   },
   {
     form: 'phrase',
-    grammar: 'Enclose consecutive words in double quotes to search for a phrase.',
-    examples: ['"behandling af persondata"'],
+    grammar:
+      'Enclose consecutive words in double quotes to search for a phrase. Straight quotes, typographic double quotes and guillemets in either order are accepted.',
+    examples: ['"behandling af persondata"', '»behandling af persondata«'],
   },
   {
     form: 'prefix',

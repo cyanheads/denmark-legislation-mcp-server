@@ -19,6 +19,7 @@ import {
   searchDocumentSchema,
   searchWindowSize,
 } from '../../../services/website/search.js';
+import { hasInvalidSearchOperators } from '../../../services/website/search-operators.js';
 
 const source = 'https://www.retsinformation.dk/api/documentsearch';
 const defaultLimit = 25;
@@ -34,7 +35,7 @@ const appliedFiltersSchema = z
     query: z.string().optional().describe('Applied Danish search terms.'),
     popular_title: z.string().optional().describe('Applied exact popular title.'),
     document_types: z
-      .array(z.string().describe('Supplied type code or exact name.'))
+      .array(z.string().describe('Supplied type code, name or alias.'))
       .optional()
       .describe('Requested document types.'),
     document_type_ids: z
@@ -65,7 +66,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       .trim()
       .optional()
       .describe(
-        'Danish full-text terms. Space-separated terms match any term by default. Use AND to require both terms, for example persondata AND behandling. See dklaw_list_reference with topic search_syntax. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
+        'Danish full-text terms. Space-separated terms match any term by default. Use AND to require both terms, for example persondata AND behandling. Quote phrases with straight or typographic double quotes or guillemets. Use -term to exclude a word. See dklaw_list_reference with topic search_syntax. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
       ),
     popular_title: z
       .string()
@@ -78,7 +79,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
           .string()
           .trim()
           .describe(
-            'Exact Danish name or row/routing code from dklaw_list_reference with topic document_types, or BEK for the executive-order family.',
+            'Danish name, alias or row/routing code from dklaw_list_reference with topic document_types, or BEK for the executive-order family. Names tolerate dash, spacing and accent differences.',
           ),
       )
       .min(1)
@@ -88,7 +89,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       .preprocess((value) => (value === '' ? undefined : value), classificationSchema.optional())
       .describe('Filter to one document category. Intersects with document_types.'),
     ministry: ministryFilterSchema.describe(
-      'Limit results to one ministry or authority from dklaw_list_reference with topic ministries.',
+      'Limit results by ministry name or ID from dklaw_list_reference with topic ministries. Names tolerate dash, spacing and accent differences.',
     ),
     celex: z
       .string()
@@ -160,7 +161,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     {
       reason: 'invalid_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The search term contains unsupported punctuation, a filter is unknown, malformed or reversed, or the page starts beyond the result window.',
+      when: 'The search term contains unsupported punctuation or malformed operators, a filter is unknown, malformed or reversed, or the page starts beyond the result window.',
       recovery: 'Correct the filter identified in the error and repeat the search.',
       retryable: false,
     },
@@ -183,7 +184,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     },
   ],
   async handler(input, ctx) {
-    const query = input.query || undefined;
+    const query = input.query?.replace(/[“”„‟»«]/gu, '"') || undefined;
     const popularTitle = input.popular_title || undefined;
     const celex = input.celex?.replace(/^CELEX:\s*/iu, '').toUpperCase() || undefined;
     const { year_from: yearFrom, year_to: yearTo, classification, status, order, page } = input;
@@ -211,6 +212,13 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
           },
         },
       );
+    }
+    if (query && hasInvalidSearchOperators(query)) {
+      throw ctx.fail('invalid_filter', 'The search query contains a misplaced operator.', {
+        recovery: {
+          hint: 'Put AND or OR between terms, attach a single + or - to a term, use -term instead of NOT, and remove a bare ~. See dklaw_list_reference with topic search_syntax.',
+        },
+      });
     }
     if (input.celex && (!celex || !celexPattern.test(celex))) {
       throw ctx.fail('invalid_filter', 'The CELEX identifier is malformed.', {

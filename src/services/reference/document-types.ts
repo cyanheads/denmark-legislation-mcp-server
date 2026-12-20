@@ -5,6 +5,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { matchNames } from './match-names.js';
 
 /** Public categories corresponding to the four website classification groups. */
 export const classificationSchema = z.enum(['rules', 'decisions', 'folketing', 'ombudsman']);
@@ -176,26 +177,11 @@ export function classificationById(id: number): Classification | undefined {
   return classifications.get(id);
 }
 
-function normalizeName(value: string): string {
-  return value.trim().toLowerCase().normalize('NFC').replace(/\s+/gu, ' ');
-}
-
-function removeAccents(value: string): string {
-  return value.normalize('NFD').replace(/\p{M}/gu, '');
-}
-
 function resolveType(value: string): number {
-  const name = normalizeName(value);
-  const code = documentTypeByCode(name);
+  const code = documentTypeByCode(value.trim().normalize('NFC'));
   if (code) return code.id;
 
-  const findNames = (normalize: (label: string) => string) =>
-    documentTypes.filter((entry) =>
-      [entry.name, ...entry.aliases].some((label) => normalize(label) === normalize(value)),
-    );
-  const exact = findNames(normalizeName);
-  const matches =
-    exact.length > 0 ? exact : findNames((label) => removeAccents(normalizeName(label)));
+  const matches = matchNames(documentTypes, value);
   const [match] = matches;
   if (match && matches.length === 1) return match.id;
 
@@ -218,7 +204,7 @@ export function resolveTypeFilters(
   classification?: Classification,
 ): number[] | undefined {
   const ids = types?.flatMap((value) =>
-    normalizeName(value) === 'bek' ? orderTypeIds : resolveType(value),
+    value.trim().toLowerCase() === 'bek' ? orderTypeIds : resolveType(value),
   );
   if (classification === undefined) return ids && [...new Set(ids)];
   if (ids === undefined) {

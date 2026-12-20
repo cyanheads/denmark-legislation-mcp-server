@@ -173,7 +173,11 @@ export function isRoutedIdentifier(identifier: ExplicitIdentifier): boolean {
  * Input is NFC-normalized first, so a decomposed `Å` (A + U+030A) reads as the `ÅBR` type word.
  */
 export function parseIdentifier(input: string): Identifier | null {
-  const value = input.normalize('NFC').trim();
+  // Only caller input may omit the leading slash. Publisher links go through parseEli directly.
+  const value = input
+    .normalize('NFC')
+    .trim()
+    .replace(/^eli\//i, '/eli/');
   const eli = parseEli(value);
   if (eli) return { kind: 'canonical', path: eli.eli_path, eli };
   const path = parsePath(value);
@@ -223,7 +227,7 @@ export function parseIdentifier(input: string): Identifier | null {
   }
   if (
     !value ||
-    /§|:\/\/|^(?:www\.|retsinformation\.dk\b|eli\/|[^\s/]+\/eli\/|[a-z][a-z0-9+.-]*:|[a-z]\d{8,}|\d{5}[a-z0-9][a-z]\d|\d+(?=\s*\/))|\bnr\.?\s*\d+\s+af\b/iu.test(
+    /§|:\/\/|^(?:www\.|retsinformation\.dk\b|[^\s/]+\/eli\/|[a-z][a-z0-9+.-]*:|[a-z]\d{8,}|\d{5}[a-z0-9][a-z]\d|\d+(?=\s*\/))|\bnr\.?\s*\d+\s+af\b/iu.test(
       value,
     )
   )

@@ -46,7 +46,7 @@ export function parseDanishDate(
 /** Parses the signing date forms accepted in human-readable citations. */
 export function parseCitationDate(value: string): string | null {
   if (isoDate.safeParse(value).success) return value;
-  const numeric = /^(\d{1,2})([./])(\d{1,2})\2(\d{4})$/.exec(value);
+  const numeric = /^(\d{1,2})([./-])(\d{1,2})\2(\d{4})$/.exec(value);
   if (numeric?.[1] && numeric[3] && numeric[4])
     return calendarDate(numeric[4], numeric[3], numeric[1]);
   const written = /^(\d{1,2})\.?\s+([a-z]+)\s+(\d{4})$/i.exec(value);
