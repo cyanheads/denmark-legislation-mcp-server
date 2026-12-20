@@ -201,7 +201,7 @@ export const getDocumentResult = flatResult(
           .describe('Distinct ELI targets counted for one relation.'),
       )
       .describe(
-        'Counts of the ELI JSON-LD relation targets, grouped as dklaw_get_relations groups them: basis_for excludes targets a website group lists as subordinate, decision, or ombudsman. dklaw_get_relations can add rows only the website lists, such as one row per cited provision.',
+        'Distinct ELI JSON-LD targets grouped as in dklaw_get_relations. Typed groups claim basis_for links, including Ombudsman records under /eli/fob/. Website-only rows are excluded. A notice indicates when counts follow the original predicates instead.',
       ),
     bill_history: z
       .object({

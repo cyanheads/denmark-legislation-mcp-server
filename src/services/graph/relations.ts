@@ -80,8 +80,8 @@ export function relationGroups(metadata: EliMetadata, websiteId: number, request
 /**
  * Establish every relationship's rows before status filtering and paging: website group rows,
  * then ELI targets the website did not list. A typed group claims the `basis_for` targets it lists,
- * and without usable groups a target's verified type classifies it. `eli` marks a group that ELI
- * rows supplemented; `unclassifiedBasis` marks basis links no typed group could claim.
+ * then the fob publication domain identifies Ombudsman links without a target read. Other types
+ * only supplement missing or incomplete website groups. `eli` marks groups with added ELI rows.
  */
 export function relationMembership(
   document: DocumentSummary,
@@ -108,32 +108,20 @@ export function relationMembership(
     for (const target of metadata.relations[relation] ?? []) typed.add(target.eli_path);
 
   const fallbackGroups = !website || website.unknownGroups.length > 0;
-  const basis = metadata.relations.basis_for ?? [];
-  const categorized = new Map<RelationRow['relation'], RelationRow[]>();
-  if (fallbackGroups) {
-    for (const target of basis.toSorted((a, b) => a.eli_path.localeCompare(b.eli_path))) {
-      if (typed.has(target.eli_path)) continue;
-      const record = byTarget.get(target.eli_path);
-      const relation = record && verifiedGroup(record);
-      if (!relation) continue;
-      const rows = categorized.get(relation) ?? [];
-      rows.push({
-        ...target,
-        ...record,
-        relation,
-        source: { kind: 'eli_json_ld', predicate: 'basis_for' },
-      });
-      categorized.set(relation, rows);
-      typed.add(target.eli_path);
-    }
-  }
+  let unclassifiedBasis = false;
   const groups = new Map<RelationRow['relation'], { rows: RelationRow[]; eli: boolean }>();
+  function groupFor(relation: RelationRow['relation']) {
+    const existing = groups.get(relation);
+    if (existing) return existing;
+    const group = { rows: sourceGroups[relation] ?? [], eli: false };
+    groups.set(relation, group);
+    return group;
+  }
   for (const relation of graphRelationSchema.options) {
-    const rows = sourceGroups[relation] ?? [];
+    const { rows } = groupFor(relation);
     const represented = new Set(rows.map((row) => row.eli_path));
     const predicate = relationSchema.safeParse(relation).data;
     const targets = predicate ? (metadata.relations[predicate] ?? []) : [];
-    let eli = false;
     for (const target of targets.toSorted((a, b) => a.eli_path.localeCompare(b.eli_path))) {
       if (
         represented.has(target.eli_path) ||
@@ -141,22 +129,25 @@ export function relationMembership(
       )
         continue;
       const known = byTarget.get(target.eli_path);
-      rows.push({
+      let destination = relation;
+      if (relation === 'basis_for') {
+        const verified = known && verifiedGroup(known);
+        if (target.eli_path.startsWith('/eli/fob/') || verified === 'ombudsman')
+          destination = 'ombudsman';
+        else if (fallbackGroups && verified) destination = verified;
+        else if (fallbackGroups) unclassifiedBasis = true;
+      }
+      const group = groupFor(destination);
+      group.rows.push({
         ...target,
         ...known,
-        relation,
+        relation: destination,
         source: { kind: 'eli_json_ld', predicate },
       });
-      eli = true;
+      group.eli = true;
     }
-    const classified = categorized.get(relation) ?? [];
-    rows.push(...classified);
-    groups.set(relation, { rows, eli: eli || classified.length > 0 });
   }
-  return {
-    groups,
-    unclassifiedBasis: fallbackGroups && basis.some((target) => !typed.has(target.eli_path)),
-  };
+  return { groups, unclassifiedBasis };
 }
 
 /**

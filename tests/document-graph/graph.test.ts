@@ -1139,7 +1139,7 @@ describe('document relation counts share the relationship membership', () => {
   const doc = '/eli/lta/2024/720';
   const body = '<DokumentIndhold><Linea><Char>Lovtekst</Char></Linea></DokumentIndhold>';
   const ungroupedNotice =
-    'Relation counts follow the ELI predicates because the website reference groups were unavailable, so basis_for can include rules and decisions that dklaw_get_relations lists as subordinate, decision, or ombudsman.';
+    'Website reference groups were unavailable. Relation counts use the original ELI predicates, so basis_for can include targets that dklaw_get_relations lists under subordinate, decision, or ombudsman.';
   const subordinateRule = '/eli/lta/2023/1';
   const otherRule = '/eli/lta/2023/2';
   const decision = '/eli/retsinfo/2023/3';
@@ -1204,6 +1204,119 @@ describe('document relation counts share the relationship membership', () => {
     }
     return totals;
   }
+
+  it('retains website-only Ombudsman rows without counting them as ELI targets', async () => {
+    publisher({
+      [`${doc}.json`]: eli(doc, 'LBKH', { basis_for: [untyped] }, accession),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: references(
+        [],
+        [
+          {
+            type: 5,
+            header: 'Beretninger',
+            references: [{ ...reference(statement), documentTypeId: 300 }],
+          },
+        ],
+      ),
+    });
+    expect((await documentResult()).relation_counts).toEqual(counts([['basis_for', 1]]));
+    expect(await statusAllTotals(['ombudsman', 'basis_for'])).toEqual({
+      ombudsman: 1,
+      basis_for: 1,
+    });
+  });
+
+  it('groups unclaimed Ombudsman basis links before enrichment, status and paging', async () => {
+    const later = '/eli/fob/2025/12';
+    const calls = publisher({
+      [`${doc}.json`]: eli(
+        doc,
+        'LBKH',
+        { basis_for: [later, statement, untyped, followUp, later] },
+        accession,
+      ),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: references(
+        [],
+        [
+          {
+            type: 5,
+            header: 'Beretninger',
+            references: [{ ...reference(statement), documentTypeId: 300 }],
+          },
+        ],
+      ),
+      [`${followUp}.json`]: eli(followUp, 'FOUC'),
+      [`${later}.json`]: new Response(null, { status: 404 }),
+    });
+    expect((await documentResult()).relation_counts).toEqual(
+      counts([
+        ['ombudsman', 3],
+        ['basis_for', 1],
+      ]),
+    );
+    const args = { document: doc, relation: 'ombudsman', limit: 1 };
+    expect(output(await runToolContract(getRelationsTool, args))).toMatchObject({
+      total: 3,
+      next_offset: 1,
+      relations: [{ eli_path: statement, source: { kind: 'website_references' } }],
+      coverage: { completeness: 'exact', source: 'website_references_and_eli' },
+    });
+    expect(calls.map(({ pathname }) => pathname)).toEqual([
+      `${doc}.json`,
+      `${doc}/xml`,
+      `${referencesUrl}/1`,
+    ]);
+    expect(output(await runToolContract(getRelationsTool, { ...args, offset: 1 }))).toMatchObject({
+      total: 3,
+      next_offset: 2,
+      relations: [
+        {
+          eli_path: followUp,
+          type: { code: 'FOUC' },
+          source: { kind: 'eli_json_ld', predicate: 'basis_for' },
+        },
+      ],
+    });
+    const last = getRelationsTool.output.parse(
+      output(await runToolContract(getRelationsTool, { ...args, offset: 2, status: 'all' })),
+    );
+    expect(last).toMatchObject({
+      total: 3,
+      next_offset: null,
+      relations: [{ eli_path: later, source: { predicate: 'basis_for' } }],
+    });
+    expect(last.relations?.[0]).not.toHaveProperty('type');
+    expect(await statusAllTotals(['ombudsman', 'basis_for'])).toEqual({
+      ombudsman: 3,
+      basis_for: 1,
+    });
+  });
+
+  it('keeps fallback counts ungrouped while listing padded Ombudsman ELIs with partial coverage', async () => {
+    publisher({
+      [`${doc}.json`]: eli(doc, 'LBKH', { basis_for: [followUp, untyped] }, accession),
+      [`${doc}/xml`]: lexDania(accession, body),
+      [`${referencesUrl}/1`]: Response.json({ documentId: 9999 }),
+      [`${followUp}.json`]: eli(followUp, 'FOUC'),
+    });
+    expect(await documentResult()).toMatchObject({
+      relation_counts: counts([['basis_for', 2]]),
+      notices: expect.arrayContaining([ungroupedNotice]),
+    });
+    const args = { document: doc, relation: 'ombudsman', limit: 101 };
+    expect(output(await runToolContract(getRelationsTool, args))).toMatchObject({
+      total: 1,
+      limit: 100,
+      relations: [{ eli_path: followUp }],
+      coverage: {
+        completeness: 'partial',
+        source: 'eli_json_ld',
+        notes: expect.arrayContaining([expect.stringContaining('relation basis_for')]),
+      },
+    });
+  });
 
   /** A read that never answers until its signal aborts. */
   function hung(init?: RequestInit) {

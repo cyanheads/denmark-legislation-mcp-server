@@ -131,7 +131,7 @@ export async function optionalSuccessor(
 
 const referencesBudgetMs = 10_000;
 const ungroupedNotice =
-  'Relation counts follow the ELI predicates because the website reference groups were unavailable, so basis_for can include rules and decisions that dklaw_get_relations lists as subordinate, decision, or ombudsman.';
+  'Website reference groups were unavailable. Relation counts use the original ELI predicates, so basis_for can include targets that dklaw_get_relations lists under subordinate, decision, or ombudsman.';
 
 function countEntries(counts: Map<Relation, number>) {
   return [...counts].flatMap(([relation, count]) =>
