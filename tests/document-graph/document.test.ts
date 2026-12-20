@@ -48,6 +48,64 @@ const nestedBody = `<DokumentIndhold>
   </Bilag>
 </DokumentIndhold>`;
 
+describe('LexDania notes', () => {
+  const document = '/eli/lta/2025/434';
+  beforeEach(() => {
+    invalidateSource();
+    publisher({
+      [`${document}.json`]: eli(document, 'LOVH', {}, accession),
+      [`${document}/xml`]: lexDania(
+        accession,
+        `<DokumentIndhold>
+          <Paragraf localId="1"><Explicatus>§ 1.</Explicatus><Stk><Linea><Char REFid="n">1)</Char></Linea></Stk></Paragraf>
+          <Nota id="n"><Explicatus>1)</Explicatus><Exitus><Linea><Char>Kilde [A]</Char></Linea></Exitus></Nota>
+        </DokumentIndhold>`,
+      ),
+    });
+  });
+
+  it('preserves source brackets in both the referenced note and the note body', async () => {
+    const footnotes = [{ label: '1)', text: '1)\nKilde [A]' }];
+    expect(
+      output(await runToolContract(getProvisionsTool, { document, provisions: ['§ 1'] })),
+    ).toMatchObject({
+      results: [{ kind: 'found', footnotes }],
+    });
+    const first = getProvisionsTool.output.parse(
+      output(await runToolContract(getProvisionsTool, { document, selector: 'body', limit: 8 })),
+    ).results?.[0];
+    if (first?.kind !== 'text') throw new Error('Expected a text page.');
+    expect(first.footnotes).toEqual(footnotes);
+    expect(
+      output(
+        await runToolContract(getProvisionsTool, {
+          document,
+          version: 'as_given',
+          selector: first.selector,
+          offset: 8,
+        }),
+      ),
+    ).toMatchObject({ results: [{ footnotes }] });
+  });
+
+  it('keeps the wrapped note in the canonical stream across page boundaries', async () => {
+    const first = getProvisionsTool.output.parse(
+      output(await runToolContract(getProvisionsTool, { document, selector: 'body', limit: 8 })),
+    ).results?.[0];
+    if (first?.kind !== 'text') throw new Error('Expected a text page.');
+    expect(first).toMatchObject({ text: '§ 1.\n1)\n', page: { next_offset: 8 } });
+    const args = { document, selector: first.selector, version: 'as_given' } as const;
+    expect(output(await runToolContract(getProvisionsTool, { ...args, offset: 8 }))).toMatchObject({
+      results: [{ text: '[Note 1)\nKilde [A]\n]', page: { total: 28, next_offset: null } }],
+    });
+    expect(output(await runToolContract(getProvisionsTool, { ...args, offset: 29 }))).toMatchObject(
+      {
+        results: [{ text: '', footnotes: [] }],
+      },
+    );
+  });
+});
+
 it('lists main provisions in source order with nested paths and usable selectors', async () => {
   publisher({
     [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),

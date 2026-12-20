@@ -174,12 +174,16 @@ export function buildContentTree(
         },
       });
     }
+    const contentEnd = chunks.length;
     emit(node.suffix ?? '');
     location.end = position;
     location.endUnit = unit;
     if (pendingStarts.at(-1) === location) pendingStarts.pop();
     if (node.kind === 'Nota' && location.start !== location.end) {
-      const value = { label: node.label ?? 'Note', text: chunks.slice(chunkStart).join('').trim() };
+      const value = {
+        label: node.label ?? 'Note',
+        text: chunks.slice(chunkStart, contentEnd).join('').trim(),
+      };
       footnotes.push({
         start: location.start,
         end: position,
