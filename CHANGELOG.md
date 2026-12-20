@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-19
+
+Resolve pasted Danish citations, preserve quoted phrases in search, and group Ombudsman links missing from the website.
+
 ## [0.3.2](changelog/0.3.x/0.3.2.md) — 2026-12-09 · 🛡️ Security
 
 Read amending and commencement sections by § address, resolve Ombudsman, decision, and more rule-type citations, accept outline labels as addresses, list the parts of oversized outlines, and count relations by the group dklaw_get_relations lists them in.
