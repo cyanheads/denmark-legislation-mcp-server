@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/denmark-legislation-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/denmark-legislation-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/denmark-legislation-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/denmark-legislation-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/denmark-legislation-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/denmark-legislation-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -49,8 +49,8 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_search_documents` <sub>tool</sub>
 
 - Optional filters `query` (Danish terms), `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
-- Copy a result row’s type code into `document_types`, or use a routing code or exact Danish name. `BEK` includes ordinary, amending and commencement orders. `Lov` selects ordinary acts. Publication tracking accepts the same filters.
-- Spaces between terms match any term. Use `AND` to narrow a search, or look up `search_syntax` for the other supported operators.
+- Copy a result row’s type code into `document_types`, or use a routing code or Danish name. `BEK` includes ordinary, amending and commencement orders. `Lov` selects ordinary acts. Search and publication tracking match ministry and type names across differences in case, spacing, accents and common dash characters. Use the Danish letters `æ` and `ø` as written.
+- Spaces between terms match any term. Use `AND` to require both terms, `-term` to exclude a word, or double quotes for a phrase. Typographic double quotes and guillemets such as `»behandling af persondata«` work too. See `search_syntax` for examples.
 - Zero-based `page` continued via `next_page`, up to 100 rows per page (default 25). Retsinformation pages through only the first 10,000 matches, so narrow broad queries with filters or dates
 - Rows carry canonical ELI links. `total` counts all matches, including those beyond the window. The last reachable page sets `next_page` to `null` and explains how to narrow a truncated search.
 
@@ -68,7 +68,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 - `document` plus `version`, default `as_given` (the opposite of `dklaw_get_provisions`); `current` follows verified consolidation links. `include: ["bill_history"]` adds the parliamentary history and the publisher's historical cause
 - Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, `unavailable`, or `none`. Request `outline: "none"` to omit it. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`; `section_selector`, `offset`, and `limit` apply only there. Keep the first unscoped page for its `outline.sections`. Scoped and continuation pages omit that field. Continue on the same document and revision with `next_offset`.
-- `relation_counts` count the ELI link targets under the groups `dklaw_get_relations` lists them in; that tool can add rows only the website lists, such as one per cited provision.
+- `relation_counts` counts distinct ELI targets. The `ombudsman` group includes linked `/eli/fob/` records the website omits. `dklaw_get_relations` can also return website-only rows or several cited provisions for one target. If website references are unavailable, a notice explains that counts use the original ELI predicates.
 
 ---
 
@@ -89,7 +89,7 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 ### `dklaw_lookup_citation` <sub>tool</sub>
 
-- `citations`: ELI paths or URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1` or `VEJ nr 9538 af 02/07/2018`, Ombudsman citations such as `FOU nr 2026.2`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
+- `citations`: ELI paths with or without the leading slash, Retsinformation URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, `LBK nr 289 af 8-3-2024` or `VEJ nr 9538 af 02/07/2018`, Ombudsman citations such as `FOU nr 2026.2`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
 - Exact popular titles resolve current editions first. A title found only in historical records resolves to its edition or returns candidates if several match.
 - Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a trailing `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
 

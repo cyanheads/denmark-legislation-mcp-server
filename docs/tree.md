@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-09 12:35:50
+Generated on: 2026-12-20 01:47:01
 
 ```text
 denmark-legislation-mcp-server/
@@ -184,6 +184,7 @@ denmark-legislation-mcp-server/
 │   │   ├── reference/
 │   │   │   ├── change-reasons.ts
 │   │   │   ├── document-types.ts
+│   │   │   ├── match-names.ts
 │   │   │   ├── media.ts
 │   │   │   ├── ministries.ts
 │   │   │   └── reference.ts
@@ -192,6 +193,7 @@ denmark-legislation-mcp-server/
 │   │   │   └── source.ts
 │   │   └── website/
 │   │       ├── document.ts
+│   │       ├── search-operators.ts
 │   │       └── search.ts
 │   └── index.ts
 ├── tests/
@@ -234,6 +236,7 @@ denmark-legislation-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
