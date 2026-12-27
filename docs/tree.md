@@ -1,6 +1,6 @@
 # denmark-legislation-mcp-server - Directory Structure
 
-Generated on: 2026-12-20 01:47:01
+Generated on: 2026-12-27 16:18:46
 
 ```text
 denmark-legislation-mcp-server/
@@ -27,6 +27,7 @@ denmark-legislation-mcp-server/
 │   ├── 0.1.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
+│   ├── 0.4.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -134,7 +135,6 @@ denmark-legislation-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -144,6 +144,7 @@ denmark-legislation-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── compare-versions.tool.ts
 │   │           ├── get-document.tool.ts
 │   │           ├── get-provisions.tool.ts
 │   │           ├── get-relations.tool.ts
@@ -161,8 +162,11 @@ denmark-legislation-mcp-server/
 │   │   │   ├── document-result.ts
 │   │   │   └── load-document-text.ts
 │   │   ├── document-text/
+│   │   │   ├── compare-versions.ts
 │   │   │   ├── content-tree.ts
 │   │   │   ├── document-text-service.ts
+│   │   │   ├── find-text.ts
+│   │   │   ├── inline-text.ts
 │   │   │   ├── legacy-html.ts
 │   │   │   ├── lex-dania.ts
 │   │   │   └── provision-address.ts
@@ -171,7 +175,9 @@ denmark-legislation-mcp-server/
 │   │   │   ├── consolidation-lineage.ts
 │   │   │   ├── document-summary.ts
 │   │   │   ├── identifier.ts
+│   │   │   ├── metadata-text.ts
 │   │   │   ├── metadata.ts
+│   │   │   ├── number-search.ts
 │   │   │   ├── resolve.ts
 │   │   │   └── xml.ts
 │   │   ├── graph/
@@ -192,23 +198,33 @@ denmark-legislation-mcp-server/
 │   │   │   ├── public-dns.ts
 │   │   │   └── source.ts
 │   │   └── website/
+│   │       ├── advanced-search.ts
 │   │       ├── document.ts
+│   │       ├── search-filters.ts
 │   │       ├── search-operators.ts
 │   │       └── search.ts
 │   └── index.ts
 ├── tests/
 │   ├── discovery/
+│   │   ├── advanced-search.test.ts
 │   │   ├── changes.test.ts
 │   │   ├── citation.test.ts
 │   │   ├── http-fixture.ts
+│   │   ├── optional-controls.test.ts
+│   │   ├── running-citations.test.ts
 │   │   ├── search-reference.test.ts
 │   │   └── source.test.ts
 │   ├── document-graph/
+│   │   ├── address-unicode.test.ts
+│   │   ├── compare-versions.test.ts
+│   │   ├── document-context.test.ts
 │   │   ├── document.test.ts
 │   │   ├── eli-metadata.test.ts
+│   │   ├── find.test.ts
 │   │   ├── graph.test.ts
 │   │   ├── provision-address.test.ts
-│   │   └── publisher-fixture.ts
+│   │   ├── publisher-fixture.ts
+│   │   └── rendering.test.ts
 │   ├── smoke/
 │   │   └── initialize.test.ts
 │   ├── source-recovery/

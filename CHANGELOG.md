@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-12-27
+
+Compare Danish law revisions by section and annex, or locate a phrase within one edition and read it in context.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-19
 
 Resolve pasted Danish citations, preserve quoted phrases in search, and group Ombudsman links missing from the website.
