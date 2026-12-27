@@ -2,9 +2,9 @@
 
 **Server:** denmark-legislation-mcp-server
 **Version:** 0.3.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -13,7 +13,7 @@
 
 ## Retsinformation
 
-- Register the eight read-only `dklaw_*` tools in `src/index.ts`. See [docs/design.md](docs/design.md) for source roles, identifier grammar, pagination, and graph coverage. HTTP defaults to stateless sessions.
+- Register the nine read-only `dklaw_*` tools in `src/index.ts`. See [docs/design.md](docs/design.md) for source roles, identifier grammar, pagination, and graph coverage. HTTP defaults to stateless sessions.
 - Use the canonical ELI and `version: "as_given"` for returned text selectors. Use `next_offset` to continue a text page and resubmit `remaining_citations` or `remaining_provisions` as the next batch. Keep the document and version when continuing provisions.
 - Preserve the source's `current_text` flag separately from `in_force`. Later amendments require checking their commencement clauses. Retain provenance, coverage, canonical links, and Danish source text.
 - Keep fixed Retsinformation hosts, validation at the adapters, and the shared pacing and cancellation rules in `src/services/retsinformation-http/source.ts`.
@@ -94,7 +94,7 @@ await createApp({
   name: 'denmark-legislation-mcp-server',
   title: 'denmark-legislation-mcp-server', // must equal the unscoped package name; lint:packaging enforces it
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
-  tools: [/* the eight dklaw_* definitions */],
+  tools: [/* the nine dklaw_* definitions */],
   sessionMode: 'stateless',
   instructions: 'Search Retsinformation in Danish or resolve a citation, then pass its canonical ELI to … Kilde: Retsinformation (Civilstyrelsen). This server is independent of Civilstyrelsen.',
   teardown: () => disposeSources(),

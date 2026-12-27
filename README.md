@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/denmark-legislation-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/denmark-legislation-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/denmark-legislation-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.3.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/denmark-legislation-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/denmark-legislation-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/denmark-legislation-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -35,12 +35,13 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 | Tool | Description |
 |:---|:---|
-| `dklaw_search_documents` | Search by Danish terms, exact popular title, ministry, document type, CELEX identifier, or date |
-| `dklaw_get_provisions` | Read provisions, chapters, annexes, or paged body text by Danish address or outline selector |
+| `dklaw_search_documents` | Search by Danish terms, title, exact popular title, parliamentary status, ministry, document type, CELEX identifier, or date |
+| `dklaw_get_provisions` | Find a phrase in one revision or read provisions, chapters, annexes, or paged body text by address or selector |
 | `dklaw_get_document` | Fetch a document's metadata, source links, pending amendments, and outline with text selectors |
 | `dklaw_list_versions` | Trace a law through its consolidations, or list an executive order's amendments |
+| `dklaw_compare_versions` | Compare a consolidation with its predecessor or an earlier edition, with an index and before/after text |
 | `dklaw_get_relations` | Follow amendment, consolidation, subordinate-rule, decision, Ombudsman, and commencement links |
-| `dklaw_lookup_citation` | Resolve dated citations, Ombudsman citations, ELIs, accession numbers, and exact popular titles, up to 25 at a time |
+| `dklaw_lookup_citation` | Resolve dated and number/year citations, bill references, Ombudsman citations, ELIs, accession numbers, and exact popular titles, up to 25 at a time |
 | `dklaw_track_changes` | List new publications or source-reported changes over a date window |
 | `dklaw_list_reference` | Look up document types, ministries, media, identifier and address syntax, status codes, change reasons, and coverage |
 
@@ -48,9 +49,10 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 ### `dklaw_search_documents` <sub>tool</sub>
 
-- Optional filters `query` (Danish terms), `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
+- Optional filters `query` (Danish terms), `title`, `bill_status`, `popular_title`, `ministry`, `document_types`, `classification`, `celex`, `year_from` / `year_to`, and `published_from`; `status` is `current` (default) or `all`, which adds historical records, and `order` is `relevance` (default) or `newest`
+- `title` or `bill_status` selects advanced search. Each of `title` and `query` then accepts one word or one double-quoted phrase. A trailing `*` on a title word may give the same results as the word alone. For pending bills, combine `bill_status: "pending"` with `document_types: ["lsfl"]`. Without a type filter, other parliamentary documents can match. Other statuses are `passed`, `rejected`, `lapsed`, `withdrawn`, `split`, and `report`.
 - Copy a result row’s type code into `document_types`, or use a routing code or Danish name. `BEK` includes ordinary, amending and commencement orders. `Lov` selects ordinary acts. Search and publication tracking match ministry and type names across differences in case, spacing, accents and common dash characters. Use the Danish letters `æ` and `ø` as written.
-- Spaces between terms match any term. Use `AND` to require both terms, `-term` to exclude a word, or double quotes for a phrase. Typographic double quotes and guillemets such as `»behandling af persondata«` work too. See `search_syntax` for examples.
+- Without `title` or `bill_status`, spaces between terms match any term. Use `AND` to require both terms, `-term` to exclude a word, or double quotes for a phrase. Typographic double quotes and guillemets such as `»behandling af persondata«` work too. See `search_syntax` for examples.
 - Zero-based `page` continued via `next_page`, up to 100 rows per page (default 25). Retsinformation pages through only the first 10,000 matches, so narrow broad queries with filters or dates
 - Rows carry canonical ELI links. `total` counts all matches, including those beyond the window. The last reachable page sets `next_page` to `null` and explains how to narrow a truncated search.
 
@@ -59,8 +61,10 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 ### `dklaw_get_provisions` <sub>tool</sub>
 
 - `document` plus `version`, default `current`, which follows verified consolidation links to the terminal consolidation; `as_given` keeps the cited revision
-- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Malformed addresses return an `invalid_address` row with the original input and guidance. Labels copied from an outline are accepted (`§ 21 b.`, `Kapitel 3 a`, `Bilag A`, `§§ 166-167.`), and a section the publisher lists only inside a repealed range returns that range. In an amending act, `§ 1, nr. 3` names a numbered change. Valid addresses return `found`, `not_found`, or `outline` (a long or ambiguous match whose `parts` each carry a `selector`, and a `label` that is the address reading the part where one does, else a candidate's heading path or the source label); a legacy HTML document returns its body as one `legacy_text` page
+- `find: "au pair"` locates a literal phrase, including inside compounds. Omit `provisions` and `selector`. `total` counts matching parts. Follow `next_offset` with the same phrase to page through `matches` (default 25, maximum 100). Each row gives an excerpt, occurrence count and selector. To read from the first occurrence, omit `find` and use that row’s `selector` and code-point `offset` on the same revision.
+- Address mode: `provisions` such as `["§ 4, stk. 2, nr. 1", "Kapitel 3", "Bilag 1"]`, 10 per call with the rest returned in `remaining_provisions`. Malformed addresses return an `invalid_address` row with the original input and guidance. Labels copied from an outline are accepted (`§ 21 b.`, `Kapitel 3 a`, `Bilag A`, `§§ 166-167.`), and a section the publisher lists only inside a repealed range returns that range. Printed subsection numbers govern selection, including shared blocks like `Stk. 2-5.`. A pair joined by `og` covers just those members. A sentence reference such as `§ 12, stk. 1, 2. pkt.` returns the containing unit with a notice. In an amending act, `§ 1, nr. 3` names a numbered change. Valid addresses return `found`, `not_found`, or `outline` (a long or ambiguous match whose `parts` each carry a `selector`, and a `label` that is the address reading the part where one does, else a candidate's heading path or the source label); a legacy HTML document returns its body as one `legacy_text` page
 - Selector mode: `selector` (default `body`) with `offset` and `limit` in Unicode code points (default 12,000). Continue with the returned selector, the canonical ELI as `document`, `version: "as_given"`, and `page.next_offset`; a selector from a changed revision fails as `selector_changed`
+- Selectors use a compact revision digest. Older full-length selectors still work on unchanged trees. Refresh them if text normalization changed the revision. In XML and legacy HTML, exponents use `^` (for example `10^(-7)`), and image attachments use publisher URLs when the source identifies the image.
 
 ---
 
@@ -69,6 +73,14 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 - `document` plus `version`, default `as_given` (the opposite of `dklaw_get_provisions`); `current` follows verified consolidation links. `include: ["bill_history"]` adds the parliamentary history and the publisher's historical cause
 - Returns `metadata` (ELI `in_force`, CELEX, signatories, supersession), `pending_amendments`, `relation_counts`, source format `links`, and an `outline` of `kind` `lex_dania` (selectors for sections, annexes, commencement blocks, and the body), `legacy_text`, `unavailable`, or `none`. Request `outline: "none"` to omit it. For individual provision selectors, request `outline: "provisions"`, optionally with a returned `section_selector`; `section_selector`, `offset`, and `limit` apply only there. Keep the first unscoped page for its `outline.sections`. Scoped and continuation pages omit that field. Continue on the same document and revision with `next_offset`.
 - `relation_counts` counts distinct ELI targets. The `ombudsman` group includes linked `/eli/fob/` records the website omits. `dklaw_get_relations` can also return website-only rows or several cited provisions for one target. If website references are unavailable, a notice explains that counts use the original ELI predicates.
+- Both document and provision reads include `editorial_notes` when the publisher supplies them. Read those notes even on an address miss. A notice identifies historical text, and a verified successor is named when available. `pending_amendments[].paragraph` can list several amending sections. Read each separately on the amending document.
+
+---
+
+### `dklaw_compare_versions` <sub>tool</sub>
+
+- Send `{"document":"/eli/lta/2024/12"}` to compare against the preceding consolidation. For a first consolidation the base can be the original act. To compare nonadjacent revisions, supply an earlier `base` from `dklaw_list_versions`. Both inputs are read as given and need comparable LexDania text.
+- The first page includes an `index` of all changed, added and removed addresses. `counts` covers the whole comparison. Page through `differences` with `next_offset` (default 10, maximum 100). Changes in whitespace are ignored. Renumbering appears as removal and addition. Use `dklaw_get_relations` to identify amending acts.
 
 ---
 
@@ -89,9 +101,9 @@ Danish legislation, administrative decisions, Folketing documents, and Ombudsman
 
 ### `dklaw_lookup_citation` <sub>tool</sub>
 
-- `citations`: ELI paths with or without the leading slash, Retsinformation URLs, accession numbers, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, `LBK nr 289 af 8-3-2024` or `VEJ nr 9538 af 02/07/2018`, Ombudsman citations such as `FOU nr 2026.2`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
-- Exact popular titles resolve current editions first. A title found only in historical records resolves to its edition or returns candidates if several match.
-- Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a trailing `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
+- `citations`: ELI paths with or without the leading slash, Retsinformation URLs, accession numbers, number/year forms such as `LBK 289/2024`, bill references such as `2024/1 LSF 141`, `L 141 (2024-25)` or the split bill `1995/1 LSF 267 A`, dated citations such as `lov nr. 502 af 23. maj 2018 § 1`, `LBK nr 289 af 8-3-2024` or `VEJ nr 9538 af 02/07/2018`, Ombudsman citations such as `FOU nr 2026.2`, or exact popular titles. The first 25 resolve in order; the rest come back in `remaining_citations`
+- Exact popular titles resolve current editions first. A title found only in historical records resolves to its edition or returns candidates if several match. Citation lookup also accepts `databeskyttelseslovens § 12` and `§ 12 i databeskyttelsesloven`. A parliamentary year can contain two sessions. Choose the intended ELI from `candidates` when the bill number is ambiguous.
+- Each row keeps the cited revision, adds `current_consolidation` when a later consolidation exists, and normalizes a `§` address into `provision`. Misses carry `reason` (`not_found`, `ambiguous` with `candidates`, `invalid_identifier`, or an item-local `source_unavailable`) and `guidance`
 
 ---
 
@@ -182,7 +194,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 
@@ -221,7 +233,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 
 | Directory | Purpose |
 |:---|:---|
-| `src/index.ts` | `createApp()` entry point; registers the eight tools. |
+| `src/index.ts` | `createApp()` entry point; registers the nine tools. |
 | `src/mcp-server/tools` | Tool definitions (`*.tool.ts`). |
 | `src/services/retsinformation-http` | Source reads: fixed hosts and routes, DNS check, pacing, retries, the shared call deadline, and caches. |
 | `src/services/eli` | Identifier and citation parsing, ELI JSON-LD metadata, and consolidation traversal. |
