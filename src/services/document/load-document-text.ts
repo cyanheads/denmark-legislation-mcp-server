@@ -14,14 +14,13 @@ import { xml } from '../eli/xml.js';
 import { type RequestContext, sourceRevision } from '../retsinformation-http/source.js';
 import { type WebsiteDocument, websiteDocument } from '../website/document.js';
 
-type WebsiteMetadata = Omit<WebsiteDocument, 'documentHtml' | 'caseHistoryReferenceGroup'>;
 type Entry = {
   revision: number;
   expiresAtMs: number;
   accession: string;
   parsed?: ParsedLexDania;
   tree?: ContentTree;
-  website?: WebsiteMetadata;
+  website?: WebsiteDocument;
   notices: string[];
 };
 
@@ -69,30 +68,36 @@ export function isOptionalDocumentFailure(error: unknown, request: RequestContex
   );
 }
 
-/** Read the website response only for opted-in history or eligible text fallback. */
-export async function readWebsiteDocument(
-  graph: EliMetadata,
+/** Leave time for the main result when an optional publisher endpoint stalls. */
+export async function optionalRead<T>(
   request: RequestContext,
-): Promise<WebsiteDocument | null> {
+  read: (bounded: RequestContext) => Promise<T | null>,
+  budgetMs = 10_000,
+  stillRequired?: () => boolean,
+): Promise<T | null> {
+  request.signal.throwIfAborted();
+  const deadlineAtMs = Math.min(Date.now() + budgetMs, request.deadlineAtMs - 500);
+  const remainingMs = deadlineAtMs - Date.now();
+  if (remainingMs <= 0) return null;
+  const budget = new AbortController();
+  const timer = setTimeout(() => {
+    if (!stillRequired?.()) budget.abort();
+  }, remainingMs);
   try {
-    return await websiteDocument(graph, request);
+    return await read({ signal: AbortSignal.any([request.signal, budget.signal]), deadlineAtMs });
   } catch (error) {
-    if (!isOptionalDocumentFailure(error, request)) throw error;
+    if (
+      !isOptionalDocumentFailure(error, request) &&
+      !(budget.signal.aborted && error === budget.signal.reason)
+    )
+      throw error;
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-/** Read document text or preserve the exact reason an alternative format was needed. */
-export async function loadDocumentText(
-  graph: EliMetadata,
-  request: RequestContext,
-  readBody: boolean,
-): Promise<{
-  parsed?: ParsedLexDania;
-  tree?: ContentTree;
-  website?: WebsiteMetadata;
-  notices: string[];
-}> {
+async function loadXml(graph: EliMetadata, request: RequestContext) {
   request.signal.throwIfAborted();
   const path = graph.document.eli_path;
   const revision = sourceRevision();
@@ -137,30 +142,47 @@ export async function loadDocumentText(
   if (entry?.parsed?.kind === 'unavailable') {
     notices.push('The XML representation did not contain a readable legal text body.');
   }
-  const parsed = entry?.parsed;
-  if (entry?.tree && (readBody || parsed?.kind === 'lex_dania')) {
-    return {
-      ...(parsed && { parsed }),
-      tree: entry.tree,
-      ...(entry.website && { website: entry.website }),
-      notices: [...new Set([...notices, ...entry.notices])],
-    };
-  }
-  if (!readBody) return { ...(parsed && { parsed }), notices };
+  return { entry, notices };
+}
 
-  const websiteGraph =
-    parsed?.metadata.accession && !graph.document.accession
-      ? { ...graph, document: { ...graph.document, accession: parsed.metadata.accession } }
-      : graph;
-  const website = await readWebsiteDocument(websiteGraph, request);
+/** The comparison reader uses XML alone. Both public readers need the same verified website row. */
+export async function loadDocumentText(
+  graph: EliMetadata,
+  request: RequestContext,
+  mode: 'xml' | 'outline' | 'history' | 'text',
+): Promise<{
+  parsed?: ParsedLexDania;
+  tree?: ContentTree;
+  website?: WebsiteDocument;
+  notices: string[];
+}> {
+  const revision = sourceRevision();
+  const path = graph.document.eli_path;
+  // Until XML supplies a body the website is the text reader's only fallback.
+  let needsHtml = mode === 'text';
+  const [{ entry, notices }, row] = await Promise.all([
+    loadXml(graph, request).then((result) => {
+      if (result.entry?.tree) needsHtml = false;
+      return result;
+    }),
+    mode === 'xml'
+      ? undefined
+      : readWebsiteDocument(graph, request, () => mode === 'history' || needsHtml),
+  ]);
   request.signal.throwIfAborted();
+  const parsed = entry?.parsed;
+  const website = row ? verifiedWebsite(graph, parsed, row, revision) : undefined;
+  const source = { ...(parsed && { parsed }), ...(website && { website }), notices };
+  if (entry?.tree && (mode === 'text' || parsed?.kind === 'lex_dania')) {
+    return { ...source, tree: entry.tree, notices: [...new Set([...notices, ...entry.notices])] };
+  }
+  if (mode !== 'text') return source;
   if (website?.documentHtml) {
     const current = matchingEntry(graph);
     if (current?.tree) {
       return {
-        ...(current.parsed && { parsed: current.parsed }),
+        ...source,
         tree: current.tree,
-        ...(current.website && { website: current.website }),
         notices: current.notices,
       };
     }
@@ -176,11 +198,7 @@ export async function loadDocumentText(
           'The website HTML is supplied as a body stream because LexDania text is unavailable.',
         );
       }
-      const {
-        documentHtml: _html,
-        caseHistoryReferenceGroup: _history,
-        ...websiteMetadata
-      } = website;
+      const { documentHtml: _html, ...websiteMetadata } = website;
       if (
         graph.document.accession &&
         graph.document.accession === websiteMetadata.accessionNumber &&
@@ -192,13 +210,73 @@ export async function loadDocumentText(
           accession: websiteMetadata.accessionNumber,
           ...(parsed && { parsed }),
           tree,
-          website: websiteMetadata,
+          ...(websiteMetadata.editorialNotes && { website: parsed ? websiteMetadata : website }),
           notices,
         });
       }
-      return { ...(parsed && { parsed }), tree, website: websiteMetadata, notices };
+      return { ...source, tree };
     }
   }
   notices.push('Retsinformation did not provide readable website text for the selected document.');
-  return { ...(parsed && { parsed }), ...(website && { website }), notices };
+  return source;
+}
+
+function readWebsiteDocument(
+  graph: EliMetadata,
+  request: RequestContext,
+  needsContent: () => boolean,
+) {
+  return (
+    matchingEntry(graph)?.website ??
+    optionalRead(
+      request,
+      (bounded) => websiteDocument(graph, request, bounded),
+      10_000,
+      needsContent,
+    )
+  );
+}
+
+/** Scoped outlines validate their selector before requesting any website data. */
+export async function outlineWebsite(
+  graph: EliMetadata,
+  parsed: ParsedLexDania | undefined,
+  request: RequestContext,
+  history: boolean,
+) {
+  const revision = sourceRevision();
+  const row = await readWebsiteDocument(graph, request, () => history);
+  request.signal.throwIfAborted();
+  return row ? verifiedWebsite(graph, parsed, row, revision) : undefined;
+}
+
+function verifiedWebsite(
+  graph: EliMetadata,
+  parsed: ParsedLexDania | undefined,
+  row: WebsiteDocument,
+  revision: number,
+) {
+  const xmlId = parsed?.metadata.website_id;
+  if (
+    (parsed?.metadata.accession && parsed.metadata.accession !== row.accessionNumber) ||
+    (xmlId && xmlId > 0 && xmlId !== row.id)
+  )
+    return;
+  if (revision === sourceRevision() && graph.document.accession && row.editorialNotes) {
+    const entry = matchingEntry(graph);
+    if (!entry) {
+      // XML may recover on the next call. Keep the independently verified website result.
+      remember(graph.document.eli_path, {
+        accession: row.accessionNumber,
+        revision,
+        expiresAtMs: Date.now() + cacheLifetimeMs,
+        website: row,
+        notices: [],
+      });
+    } else if (entry.tree && entry.parsed) {
+      const { documentHtml: _html, ...metadata } = row;
+      entry.website = metadata;
+    } else entry.website = row;
+  }
+  return row;
 }

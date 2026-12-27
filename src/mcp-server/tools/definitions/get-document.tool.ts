@@ -7,22 +7,15 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import {
-  additionalMetadata,
-  documentIdentity,
-  optionalSuccessor,
+  documentContext,
   parliamentaryHistory,
-  pendingAmendments,
-  relationCounts,
 } from '../../../services/document/document-metadata.js';
 import {
   documentInput,
   documentVersion,
   getDocumentResult,
 } from '../../../services/document/document-result.js';
-import {
-  loadDocumentText,
-  readWebsiteDocument,
-} from '../../../services/document/load-document-text.js';
+import { loadDocumentText, outlineWebsite } from '../../../services/document/load-document-text.js';
 import {
   getOutline,
   legacyTextGuidance,
@@ -147,18 +140,11 @@ export const getDocumentTool = tool('dklaw_get_document', {
     if (!resolved.found) return resolved;
     const graph = resolved.metadata;
     const includeHistory = Boolean(input.include?.includes('bill_history'));
-    const [source, website, successor] = await Promise.all([
-      loadDocumentText(graph, request, false),
-      includeHistory ? readWebsiteDocument(graph, request) : null,
-      input.version === 'as_given' ? optionalSuccessor(graph, request) : undefined,
-    ]);
-    const identity = documentIdentity(resolved, source.parsed, website ?? undefined);
-    identity.notices.push(...source.notices);
-    if (successor === 'unverified') {
-      identity.notices.push(
-        'Retsinformation lists a consolidation link, but the server could not verify whether it supersedes this document. Call dklaw_get_relations on this document with relation consolidated_by to inspect the source link.',
-      );
-    }
+    const source = await loadDocumentText(
+      graph,
+      request,
+      section ? 'xml' : includeHistory ? 'history' : 'outline',
+    );
     const lexDania =
       input.outline !== 'none' && source.tree && source.parsed?.kind === 'lex_dania'
         ? getOutline(
@@ -184,7 +170,11 @@ export const getDocumentTool = tool('dklaw_get_document', {
         },
       );
     }
-    if (lexDania) identity.notices.push(...lexDania.notices);
+    if (section) {
+      const website = await outlineWebsite(graph, source.parsed, request, includeHistory);
+      if (website) source.website = website;
+    }
+    if (lexDania) source.notices.push(...lexDania.notices);
     const outline =
       input.outline === 'none'
         ? {
@@ -200,28 +190,21 @@ export const getDocumentTool = tool('dklaw_get_document', {
                 guidance:
                   'Retry the outline later or use dklaw_get_provisions to check for readable website text.',
               }));
-    const xmlId = source.parsed?.metadata.website_id;
-    const [amendments, counts] = await Promise.all([
-      pendingAmendments(graph, source.parsed, request, identity.notices),
-      relationCounts(graph, xmlId && xmlId > 0 ? xmlId : website?.id, request),
-    ]);
-    identity.notices.push(...counts.notices);
+    const { common, metadata, relation_counts } = await documentContext(
+      resolved,
+      source,
+      input.version,
+      'document',
+      request,
+    );
     const parliamentary = source.parsed?.metadata.parliamentary;
     return {
-      ...identity,
-      version: input.version,
-      metadata: additionalMetadata(
-        graph,
-        source.parsed,
-        website ?? undefined,
-        successor === 'unverified' ? undefined : successor,
-      ),
+      ...common,
+      metadata,
       outline,
       ...lexDania?.page,
-      pending_amendments: amendments,
-      relation_counts: counts.relation_counts,
-      links: graph.links,
-      ...(includeHistory && parliamentaryHistory(website, identity.notices)),
+      ...(relation_counts && { relation_counts }),
+      ...(includeHistory && parliamentaryHistory(source.website, common.notices)),
       ...(parliamentary && { parliamentary_metadata: parliamentary }),
     };
   },

@@ -15,14 +15,17 @@ import {
   type LocatedNode,
 } from './content-tree.js';
 import {
+  compareDigits,
   matchAddress,
   normalizeProvisionAddress,
   type ProvisionAddress,
   parseProvisionAddress,
+  sourceSection,
+  unitAddress,
 } from './provision-address.js';
 
 const pageSize = 12_000;
-const selectorPattern = /^v1:([a-f0-9]{64}):(body(?:\.(?:0|[1-9]\d*))*)$/;
+const selectorPattern = /^v1:([a-f0-9]{12,64}):(body(?:\.(?:0|[1-9]\d*))*)$/;
 const missingAddressGuidance =
   'Use dklaw_get_document for section selectors. For exact provision labels and selectors, request outline: "provisions" and pass a section selector as section_selector if you know the section.';
 const continueGuidance =
@@ -32,8 +35,9 @@ const continueGuidance =
 export const legacyTextGuidance =
   'Legacy HTML has no exact provision addressing. Read it with selector: "body".';
 
-function selector(tree: ContentTree, path: string): string {
-  return `v1:${tree.digest}:${path}`;
+/** Pin a content-tree path to the revision that produced it. */
+export function selector(tree: ContentTree, path: string): string {
+  return `v1:${tree.digest.slice(0, 12)}:${path}`;
 }
 
 function childrenOf(tree: ContentTree, part: LocatedNode): LocatedNode[] {
@@ -153,7 +157,7 @@ export function getOutline(tree: ContentTree, selection: OutlineSelection) {
   };
   if (selection.mode === 'sections') return { outline, page: null, notices: [] };
   const { section, offset, limit } = selection;
-  if (section && section.digest !== tree.digest) {
+  if (section && !tree.digest.startsWith(section.digest)) {
     throw conflict('Document text or revision changed since the section selector was issued.', {
       reason: 'selector_changed',
     });
@@ -226,11 +230,19 @@ function lowerBound(positions: number[], target: number): number {
   return low;
 }
 
+/** Slice by code points without expanding the entire document into an array. */
+export function textRange(tree: ContentTree, start: number, end: number) {
+  return tree.text.slice(
+    start + lowerBound(tree.astralPositions, start),
+    end + lowerBound(tree.astralPositions, end),
+  );
+}
+
 /** Read one page with Unicode code point offsets, favoring original block boundaries. */
 export function selectText(tree: ContentTree, requested: string, offset = 0, limit = pageSize) {
   validateTextSelector(requested, offset);
   const pinned = parseVersionedSelector(requested);
-  if (pinned && pinned.digest !== tree.digest) {
+  if (pinned && !tree.digest.startsWith(pinned.digest)) {
     throw conflict('Document text or revision changed since the selector was issued.', {
       reason: 'selector_changed',
     });
@@ -249,10 +261,7 @@ export function selectText(tree: ContentTree, requested: string, offset = 0, lim
   }
   const startPoint = part.start + Math.min(offset, total);
   const endPoint = part.start + end;
-  const text = tree.text.slice(
-    startPoint + lowerBound(tree.astralPositions, startPoint),
-    endPoint + lowerBound(tree.astralPositions, endPoint),
-  );
+  const text = textRange(tree, startPoint, endPoint);
   const page = { offset, limit, total, next_offset: end < total ? end : null };
   const attachments = associated(tree.attachments, part.start + offset, part.start + end);
   if (tree.kind === 'legacy_text') {
@@ -321,6 +330,7 @@ export function readDocumentParts(
   requested: string,
   offset?: number,
   limit?: number,
+  notices?: string[],
 ) {
   const fallback = () =>
     tree
@@ -342,6 +352,11 @@ export function readDocumentParts(
         guidance: 'Use dklaw_list_reference with topic provisions for Danish address syntax.',
       });
     } else if (tree?.kind === 'lex_dania') {
+      if (parsed.kind === 'provision' && parsed.sentence) {
+        notices?.push(
+          `“${address}” selects the whole containing unit. The sentence qualifier does not verify that the requested sentence exists.`,
+        );
+      }
       results.push(selectAddress(tree, address, parsed));
     } else if (!emittedFallback) {
       results.push(fallback());
@@ -351,19 +366,26 @@ export function readDocumentParts(
   return results;
 }
 
-/** The address that reads a main provision, from its label or else its `localId`. */
-function provisionAddress({ label, localId }: ContentNode) {
-  return (
-    (label && normalizeProvisionAddress(label)) ||
-    (localId && normalizeProvisionAddress(`§ ${localId}`))
-  );
+/** A single Stk may stand for a range or a pair of repealed subsections. */
+function subsectionBlock({ node }: LocatedNode, index: number) {
+  if (!node.label) return index === 0 ? { first: '1' } : null;
+  const match = /^stk\.?\s*([1-9]\d*)\.?(?:\s*(og|\p{Dash})\s*([1-9]\d*)\.?)?$/iu.exec(node.label);
+  if (!match?.[1]) return null;
+  return { first: match[1], pair: match[2]?.toLowerCase() === 'og', last: match[3] };
+}
+
+function coversSubsection(block: ReturnType<typeof subsectionBlock>, value: string) {
+  if (!block) return false;
+  const { first, last, pair } = block;
+  if (value === first || value === last) return true;
+  return last && !pair && compareDigits(first, value) < 0 && compareDigits(value, last) < 0;
 }
 
 const labelKinds = new Set(['Explicatus', 'Rubrica']);
 
 /**
  * Parts of an oversized match, each labelled with the address that reads it: a chapter's
- * provisions, an amending section's numbered changes, or a section's subsections by position.
+ * provisions, an amending section's numbered changes, or each printed subsection block once.
  * Other content keeps its source label, and the label and title elements are left out.
  */
 function oversizedParts(
@@ -378,7 +400,10 @@ function oversizedParts(
       ? nodes.filter((part) => isMainProvision(part) && part.path.startsWith(prefix))
       : [];
   if (provisions.length) {
-    return provisions.map((part) => partSummary(tree, part, provisionAddress(part.node)));
+    return provisions.map((part) => {
+      const section = sourceSection(part.node);
+      return partSummary(tree, part, section && unitAddress(section));
+    });
   }
   const changes = changesOf(tree, match);
   if (changes.length) {
@@ -389,9 +414,14 @@ function oversizedParts(
   const children = childrenOf(tree, match);
   const paragraphs = children.filter(({ node }) => node.kind === 'Stk');
   if (paragraphs.length) {
-    return paragraphs.map((part, index) =>
-      partSummary(tree, part, normalizeProvisionAddress(`${label}, stk. ${index + 1}`)),
-    );
+    return paragraphs.map((part, index) => {
+      const block = subsectionBlock(part, index);
+      return partSummary(
+        tree,
+        part,
+        block && normalizeProvisionAddress(`${label}, stk. ${block.first}`),
+      );
+    });
   }
   const content = children.filter(
     ({ node, start, end }) => end > start && !labelKinds.has(node.kind),
@@ -417,8 +447,9 @@ function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddr
         // An amending section numbers its changes directly, with no stk. above them.
         if (!subsection && number && changesOf(tree, part).length) return [part];
         const paragraphs = childrenOf(tree, part).filter(({ node }) => node.kind === 'Stk');
-        const chosen = paragraphs[Number(subsection ?? '1') - 1];
-        return chosen ? [chosen] : [];
+        return paragraphs.filter((paragraph, index) =>
+          coversSubsection(subsectionBlock(paragraph, index), subsection ?? '1'),
+        );
       });
     }
     if (number) matches = matches.flatMap((part) => numberedItems(tree, part, number));
@@ -428,10 +459,11 @@ function selectAddress(tree: ContentTree, address: string, parsed: ProvisionAddr
   const match = matches[0];
   if (!match) return { kind: 'not_found' as const, address, guidance: missingAddressGuidance };
   const summary = partSummary(tree, match);
-  const label =
-    parsed.kind === 'provision' && matchAddress(parsed, match.node) !== 'range'
-      ? (normalizeProvisionAddress(address) ?? summary.label)
-      : summary.label;
+  const grouped =
+    match.node.kind === 'Stk'
+      ? Boolean(subsectionBlock(match, 0)?.last)
+      : isMainProvision(match) && matchAddress(parsed, match.node) === 'range';
+  const label = parsed.kind === 'provision' && !grouped ? unitAddress(parsed) : summary.label;
   if (matches.length > 1) {
     return {
       kind: 'outline' as const,

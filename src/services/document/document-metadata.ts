@@ -16,7 +16,7 @@ import { documentTypeById } from '../reference/document-types.js';
 import { historicalCauseLabel } from '../reference/reference.js';
 import type { RequestContext } from '../retsinformation-http/source.js';
 import type { WebsiteDocument } from '../website/document.js';
-import { isOptionalDocumentFailure } from './load-document-text.js';
+import { isOptionalDocumentFailure, optionalRead } from './load-document-text.js';
 
 type Match = Extract<ResolvedDocument, { found: true }>;
 
@@ -36,7 +36,7 @@ function statusDate(value: string | undefined): string | undefined {
 }
 
 /** Add only explicit text status and corroborated source metadata to the resolved identity. */
-export function documentIdentity(match: Match, parsed?: ParsedLexDania, website?: WebsiteDocument) {
+function documentIdentity(match: Match, parsed?: ParsedLexDania, website?: WebsiteDocument) {
   const { document, resolved_from, notices } = match;
   const source = parsed?.metadata;
   const status = source?.status?.toLowerCase();
@@ -73,7 +73,7 @@ export function documentIdentity(match: Match, parsed?: ParsedLexDania, website?
 }
 
 /** Preserve graph publication semantics separately from the LexDania edition date. */
-export function additionalMetadata(
+function additionalMetadata(
   graph: EliMetadata,
   parsed?: ParsedLexDania,
   website?: WebsiteDocument,
@@ -104,7 +104,7 @@ export function additionalMetadata(
 }
 
 /** Verify a sole raw successor for display without making as-given reads depend on the timeline. */
-export async function optionalSuccessor(
+async function optionalSuccessor(
   graph: EliMetadata,
   request: RequestContext,
 ): Promise<Eli | 'unverified' | undefined> {
@@ -112,24 +112,18 @@ export async function optionalSuccessor(
   const [successor] = successors;
   if (successors.length !== 1 || !successor) return undefined;
   if (successor.eli_path === graph.document.eli_path) return 'unverified';
-  const deadlineAtMs = Math.min(Date.now() + 4000, request.deadlineAtMs - 500);
-  const remainingMs = deadlineAtMs - Date.now();
-  if (remainingMs <= 0) return 'unverified';
-  const timeout = AbortSignal.timeout(remainingMs);
-  const optional = { signal: AbortSignal.any([request.signal, timeout]), deadlineAtMs };
-  try {
-    const next = await metadata(successor, optional);
-    if (!next) return 'unverified';
-    const lineage = await consolidationLineage(optional)(graph, next);
-    return lineage === 'empty' ? 'unverified' : lineage ? successor : undefined;
-  } catch (error) {
-    request.signal.throwIfAborted();
-    if (error !== timeout.reason && !isOptionalDocumentFailure(error, request)) throw error;
-    return 'unverified';
-  }
+  const lineage = await optionalRead(
+    request,
+    async (optional) => {
+      const next = await metadata(successor, optional);
+      return next ? consolidationLineage(optional)(graph, next) : null;
+    },
+    4000,
+  );
+  if (lineage === null || lineage === 'empty') return 'unverified';
+  return lineage ? successor : undefined;
 }
 
-const referencesBudgetMs = 10_000;
 const ungroupedNotice =
   'Website reference groups were unavailable. Relation counts use the original ELI predicates, so basis_for can include targets that dklaw_get_relations lists under subordinate, decision, or ombudsman.';
 
@@ -151,63 +145,34 @@ function countEntries(counts: Map<Relation, number>) {
   );
 }
 
-/**
- * Count the distinct ELI targets under the relation dklaw_get_relations lists each in. Website
- * groups move only `basis_for` targets, so their one cached read runs only when the graph has
- * some. Any failure of that bounded read other than the caller's cancellation, or an unknown
- * website ID, keeps the per-predicate counts with a notice.
- */
-export async function relationCounts(
-  graph: EliMetadata,
-  websiteId: number | undefined,
-  request: RequestContext,
-) {
-  const ungrouped = () =>
-    countEntries(
-      new Map(
-        relationSchema.options.map((relation) => [
-          relation,
-          new Set((graph.relations[relation] ?? []).map(({ eli_path }) => eli_path)).size,
-        ]),
-      ),
-    );
-  if (!graph.relations.basis_for?.length) return { relation_counts: ungrouped(), notices: [] };
-  const deadlineAtMs = Math.min(Date.now() + referencesBudgetMs, request.deadlineAtMs - 500);
-  const remainingMs = deadlineAtMs - Date.now();
-  if (websiteId !== undefined && remainingMs > 0) {
-    const budget = new AbortController();
-    const timer = setTimeout(() => budget.abort(), remainingMs);
-    try {
-      const website = await relationGroups(graph, websiteId, {
-        signal: AbortSignal.any([request.signal, budget.signal]),
-        deadlineAtMs,
-      });
-      if (website) {
-        const membership = relationMembership(graph.document, graph, website);
-        return { relation_counts: countEntries(eliTargetCounts(graph, membership)), notices: [] };
-      }
-    } catch (error) {
-      request.signal.throwIfAborted();
-      if (!budget.signal.aborted && !isOptionalDocumentFailure(error, request)) throw error;
-    } finally {
-      clearTimeout(timer);
-    }
+type Groups = Awaited<ReturnType<typeof relationGroups>>;
+
+function relationCounts(graph: EliMetadata, groups: Groups, notices: string[]) {
+  if (graph.relations.basis_for?.length) {
+    if (groups)
+      return countEntries(
+        eliTargetCounts(graph, relationMembership(graph.document, graph, groups)),
+      );
+    notices.push(ungroupedNotice);
   }
-  return { relation_counts: ungrouped(), notices: [ungroupedNotice] };
+  return countEntries(
+    new Map(
+      relationSchema.options.map((relation) => [
+        relation,
+        new Set((graph.relations[relation] ?? []).map(({ eli_path }) => eli_path)).size,
+      ]),
+    ),
+  );
 }
 
 /** Merge exact identified XML amendments with graph references without guessing ELI identities. */
-export async function pendingAmendments(
+async function pendingAmendments(
   graph: EliMetadata,
+  targets: Eli[],
   parsed: ParsedLexDania | undefined,
   request: RequestContext,
   notices: string[],
 ) {
-  const targets = graph.document.eli_path.startsWith('/eli/fob/')
-    ? []
-    : (graph.relations.changed_by ?? []).filter(
-        (target) => target.eli_path !== graph.document.eli_path,
-      );
   const graphTargets = new Map(targets.map((target) => [target.eli_path, target]));
   const backwards = new Set(
     [...(graph.relations.changes ?? []), ...(graph.relations.consolidates ?? [])].map(
@@ -277,8 +242,119 @@ export async function pendingAmendments(
   return [...pending.values()];
 }
 
+/** Derive the same warnings and amendment addresses for every resolved reader outcome. */
+export async function documentContext(
+  match: Match,
+  source: { parsed?: ParsedLexDania; website?: WebsiteDocument; notices: string[] },
+  version: 'current' | 'as_given',
+  reader: 'document' | 'provisions',
+  request: RequestContext,
+) {
+  const { website, parsed } = source;
+  const graph = match.metadata;
+  const identity = documentIdentity(match, parsed, website);
+  const { notices } = identity;
+  notices.push(...source.notices);
+  const historical = identity.document.current_text === false;
+  // A current traversal has already checked every link on its terminal record.
+  const [successor, relations] = await Promise.all([
+    version === 'as_given' && (reader === 'document' || historical)
+      ? optionalSuccessor(graph, request)
+      : undefined,
+    documentRelations(graph, parsed, website, reader === 'document', request, notices),
+  ]);
+  request.signal.throwIfAborted();
+  const metadata = additionalMetadata(
+    graph,
+    parsed,
+    website,
+    successor === 'unverified' ? undefined : successor,
+  );
+  if (historical) {
+    const date = metadata.stopped_being_current_at;
+    const guidance =
+      successor === 'unverified' || (graph.relations.consolidated_by?.length ?? 0) > 1
+        ? 'Use dklaw_list_versions to inspect the consolidation history.'
+        : successor
+          ? `The next consolidation of this act is ${successor.eli_path}.`
+          : 'Retsinformation identifies no later consolidation of this act.';
+    notices.unshift(
+      `This is historical text.${date ? ` It stopped being current on ${date}.` : ''} ${guidance}`,
+    );
+  } else if (successor === 'unverified') {
+    notices.push(
+      'Retsinformation lists a consolidation link, but the server could not verify whether it supersedes this document. Call dklaw_get_relations on this document with relation consolidated_by to inspect the source link.',
+    );
+  }
+  const notes = website?.editorialNotes;
+  if (!notes)
+    notices.push('Retsinformation editorial notes could not be checked for this revision.');
+  else if (notes.length)
+    notices.push('See editorial_notes for Retsinformation’s notes on this revision.');
+  return {
+    common: {
+      ...identity,
+      version,
+      links: graph.links,
+      ...(notes?.length && { editorial_notes: notes }),
+      pending_amendments: relations.amendments,
+    },
+    metadata,
+    relation_counts: relations.counts,
+  };
+}
+
+async function documentRelations(
+  graph: EliMetadata,
+  parsed: ParsedLexDania | undefined,
+  website: WebsiteDocument | undefined,
+  count: boolean,
+  request: RequestContext,
+  notices: string[],
+) {
+  const xmlId = parsed?.metadata.website_id;
+  const id = xmlId && xmlId > 0 ? xmlId : website?.id;
+  const readGroups = () =>
+    id ? optionalRead(request, (bounded) => relationGroups(graph, id, bounded)) : null;
+  const targets = graph.document.eli_path.startsWith('/eli/fob/')
+    ? []
+    : (graph.relations.changed_by ?? []).filter(
+        (target) => target.eli_path !== graph.document.eli_path,
+      );
+  /** Overlap known reference reads with accession lookup. XML may identify further targets. */
+  const knownTargets = targets.length || (count && graph.relations.basis_for?.length);
+  const [amendments, initialGroups] = await Promise.all([
+    pendingAmendments(graph, targets, parsed, request, notices),
+    knownTargets ? readGroups() : null,
+  ]);
+  const needsSections = amendments.some((row) => row.eli_path);
+  const groups = needsSections && !knownTargets ? await readGroups() : initialGroups;
+  const counts = count ? relationCounts(graph, groups, notices) : undefined;
+  if (!needsSections) return { amendments, counts };
+  if (!groups) {
+    notices.push('Website references were unavailable. Amending sections could not be checked.');
+    return { amendments, counts };
+  }
+  const sections = new Map<string, Set<string>>();
+  for (const { relation, eli_path, paragraph } of groups.rows) {
+    if (relation !== 'changed_by' || paragraph == null) continue;
+    const label = String(paragraph).trim();
+    if (!label) continue;
+    const addresses = sections.get(eli_path) ?? new Set<string>();
+    addresses.add(label.startsWith('§') ? label : `§ ${label}`);
+    sections.set(eli_path, addresses);
+  }
+  return {
+    counts,
+    amendments: amendments.map((row) => {
+      const addresses = row.eli_path && sections.get(row.eli_path);
+      return addresses ? { ...row, paragraph: [...addresses].join(', ') } : row;
+    }),
+  };
+}
+
 /** Project optional website history without following parliamentary or external links. */
-export function parliamentaryHistory(website: WebsiteDocument | null, notices: string[]) {
+export function parliamentaryHistory(website: WebsiteDocument | undefined, notices: string[]) {
   const groups = website?.caseHistoryReferenceGroup;
   if (!groups)
     notices.push('Retsinformation did not supply parliamentary history groups for this document.');

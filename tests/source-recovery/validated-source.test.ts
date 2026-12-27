@@ -23,6 +23,7 @@ it('refetches ELI after nested validation fails, then caches the verified graph'
         ? eli(document, 'LBKH', { changed_by: ['not-an-eli'] }, accession)
         : eli(document, 'LBKH', {}, accession),
     [`${document}/xml`]: missing(),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
   });
   expectFailure(
     await runToolContract(getDocumentTool, { document }),
@@ -49,6 +50,7 @@ it('keeps a confirmed ELI miss only until its shorter TTL expires', async () => 
   publisher({
     [`${document}.json`]: () => (++reads === 1 ? missing() : eli(document, 'LBKH', {}, accession)),
     [`${document}/xml`]: missing(),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
   });
   for (let call = 0; call < 2; call++) {
     expect(output(await runToolContract(getDocumentTool, { document }))).toMatchObject({

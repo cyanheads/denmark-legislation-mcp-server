@@ -1209,6 +1209,7 @@ describe('document relation counts share the relationship membership', () => {
     publisher({
       [`${doc}.json`]: eli(doc, 'LBKH', { basis_for: [untyped] }, accession),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: references(
         [],
         [
@@ -1237,6 +1238,7 @@ describe('document relation counts share the relationship membership', () => {
         accession,
       ),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: references(
         [],
         [
@@ -1266,6 +1268,7 @@ describe('document relation counts share the relationship membership', () => {
     expect(calls.map(({ pathname }) => pathname)).toEqual([
       `${doc}.json`,
       `${doc}/xml`,
+      `/api/document${doc}`,
       `${referencesUrl}/1`,
     ]);
     expect(output(await runToolContract(getRelationsTool, { ...args, offset: 1 }))).toMatchObject({
@@ -1298,6 +1301,7 @@ describe('document relation counts share the relationship membership', () => {
     publisher({
       [`${doc}.json`]: eli(doc, 'LBKH', { basis_for: [followUp, untyped] }, accession),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: Response.json({ documentId: 9999 }),
       [`${followUp}.json`]: eli(followUp, 'FOUC'),
     });
@@ -1329,6 +1333,7 @@ describe('document relation counts share the relationship membership', () => {
     const calls = publisher({
       [`${doc}.json`]: graph.clone(),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: groups.clone(),
     });
     const result = await documentResult();
@@ -1337,12 +1342,13 @@ describe('document relation counts share the relationship membership', () => {
     expect(calls.map(({ pathname }) => pathname)).toEqual([
       `${doc}.json`,
       `${doc}/xml`,
+      `/api/document${doc}`,
       `${referencesUrl}/1`,
     ]);
     expect(await statusAllTotals(grouped.map(({ relation }) => relation))).toEqual(
       Object.fromEntries(grouped.map(({ relation, count }) => [relation, count])),
     );
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
   });
 
   it('applies ELI typed predicates and verified fallback types and leaves website-only rows uncounted', async () => {
@@ -1361,6 +1367,7 @@ describe('document relation counts share the relationship membership', () => {
         accession,
       ),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: references(
         [
           {
@@ -1399,10 +1406,12 @@ describe('document relation counts share the relationship membership', () => {
     });
   });
 
-  it('reads no website groups when the graph has no basis links to move', async () => {
+  it('reads website groups for pending amendments even without basis links to move', async () => {
     const calls = publisher({
       [`${doc}.json`]: eli(doc, 'LBKH', { changed_by: [pending], based_on: [mainLaw] }, accession),
+      [`${referencesUrl}/1`]: groups.clone(),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
     });
     const result = await documentResult();
     expect(result.relation_counts).toEqual(
@@ -1412,7 +1421,12 @@ describe('document relation counts share the relationship membership', () => {
       ]),
     );
     expect(result.notices).not.toContain(ungroupedNotice);
-    expect(calls.map(({ pathname }) => pathname)).toEqual([`${doc}.json`, `${doc}/xml`]);
+    expect(calls.map(({ pathname }) => pathname)).toEqual([
+      `${doc}.json`,
+      `${doc}/xml`,
+      `/api/document${doc}`,
+      `${referencesUrl}/1`,
+    ]);
   });
 
   it.each([
@@ -1425,6 +1439,7 @@ describe('document relation counts share the relationship membership', () => {
     const calls = publisher({
       [`${doc}.json`]: graph.clone(),
       [`${doc}/xml`]: lexDania(accession, body),
+      [`/api/document${doc}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${referencesUrl}/1`]: failure,
     });
     const call = documentResult();
@@ -1432,20 +1447,31 @@ describe('document relation counts share the relationship membership', () => {
     const result = await call;
     expect(result.relation_counts).toEqual(ungrouped);
     expect(result.notices).toContain(ungroupedNotice);
+    expect(result.pending_amendments).toMatchObject([{ eli_path: pending }]);
+    expect(result.notices).toContainEqual(
+      expect.stringContaining('Amending sections could not be checked'),
+    );
     expect(calls.filter(({ pathname }) => pathname === `${referencesUrl}/1`)).toHaveLength(reads);
   });
 
-  it('keeps ungrouped counts without a website ID and uses the history record ID when requested', async () => {
+  it('keeps ungrouped counts without a website ID and uses the record ID on recovery', async () => {
+    let available = false;
     const calls = publisher({
       [`${doc}.json`]: graph.clone(),
       [`${doc}/xml`]: new Response(null, { status: 404 }),
-      [`/api/document${doc}`]: websiteDocument(accession),
+      [`/api/document${doc}`]: () =>
+        available ? websiteDocument(accession) : new Response(null, { status: 404 }),
       [`${referencesUrl}/1`]: groups.clone(),
     });
     const withoutId = await documentResult();
     expect(withoutId.relation_counts).toEqual(ungrouped);
     expect(withoutId.notices).toContain(ungroupedNotice);
-    expect(calls.map(({ pathname }) => pathname)).toEqual([`${doc}.json`, `${doc}/xml`]);
+    expect(calls.map(({ pathname }) => pathname)).toEqual([
+      `${doc}.json`,
+      `${doc}/xml`,
+      `/api/document${doc}`,
+    ]);
+    available = true;
     const withHistory = await documentResult({ include: ['bill_history'] });
     expect(withHistory.relation_counts).toEqual(grouped);
     expect(withHistory.notices).not.toContain(ungroupedNotice);
@@ -1457,6 +1483,8 @@ describe('document relation counts share the relationship membership', () => {
     stubHttp((url, init) => {
       if (url.pathname === `${doc}.json`) return graphRecord.clone();
       if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      if (url.pathname === `/api/document${doc}`)
+        return websiteDocument(accession, { editorialNotes: [] });
       return hung(init);
     });
     let settled = false;
@@ -1478,6 +1506,8 @@ describe('document relation counts share the relationship membership', () => {
     const calls = stubHttp((url, init) => {
       if (url.pathname === `${doc}.json`) return graphRecord.clone();
       if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      if (url.pathname === `/api/document${doc}`)
+        return websiteDocument(accession, { editorialNotes: [] });
       if (url.pathname !== `${referencesUrl}/1`) throw new Error(`Unexpected request: ${url}`);
       return new Promise<Response>((resolve, reject) => {
         init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
@@ -1531,6 +1561,8 @@ describe('document relation counts share the relationship membership', () => {
     stubHttp((url, init) => {
       if (url.pathname === `${doc}.json`) return graphRecord.clone();
       if (url.pathname === `${doc}/xml`) return lexDania(accession, body);
+      if (url.pathname === `/api/document${doc}`)
+        return websiteDocument(accession, { editorialNotes: [] });
       started.resolve();
       return hung(init);
     });

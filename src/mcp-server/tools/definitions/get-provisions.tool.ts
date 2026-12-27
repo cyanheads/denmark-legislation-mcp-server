@@ -6,10 +6,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { markdownImage, markdownLink } from '@cyanheads/mcp-ts-core/utils';
-import {
-  documentIdentity,
-  pendingAmendments,
-} from '../../../services/document/document-metadata.js';
+import { documentContext } from '../../../services/document/document-metadata.js';
 import {
   documentInput,
   documentVersion,
@@ -20,6 +17,7 @@ import {
   readDocumentParts,
   validateTextSelector,
 } from '../../../services/document-text/document-text-service.js';
+import { findText, normalizePhrase } from '../../../services/document-text/find-text.js';
 import { resolve } from '../../../services/eli/resolve.js';
 import { requestContext } from '../../../services/retsinformation-http/source.js';
 
@@ -30,7 +28,7 @@ const argumentList = new Intl.ListFormat('en', { type: 'conjunction' });
 export const getProvisionsTool = tool('dklaw_get_provisions', {
   title: 'Read Danish legal provisions',
   description:
-    'Read Danish provisions, chapters, annexes, or a body text page. Use Danish addresses such as § 1 a, stk. 2, nr. 1, litra a. For any returned selector, send it with the result’s canonical ELI as document and version as_given. Send next_offset as offset to continue a page. Check pending amendments and their commencement clauses separately.',
+    'Read Danish provisions, chapters, annexes, or a body text page, or find a phrase in one revision. Use Danish addresses such as § 1 a, stk. 2, nr. 1, litra a. For any returned selector, send it with the result’s canonical ELI as document and version as_given. Send next_offset as offset to continue in the same mode. Check pending amendments and their commencement clauses separately.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     document: documentInput,
@@ -44,7 +42,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
         z
           .string()
           .describe(
-            'Danish § address or §§ range, Kapitel number, or Bilag number or letter. Labels copied from dklaw_get_document outlines are accepted.',
+            'Danish § address, range or pair (§§ 15 c og 15 d), Kapitel number, or Bilag number or letter. Copy labels from dklaw_get_document outlines. A terminal sentence qualifier such as 2. pkt. selects the whole containing unit without checking whether that sentence exists.',
           ),
       )
       .min(1)
@@ -52,25 +50,33 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       .describe(
         'Ordered Danish addresses. Reads the first ten per call. Omit selector, offset, and limit when using addresses.',
       ),
+    find: z
+      .string()
+      .optional()
+      .describe(
+        'Literal substring in this document, including inside compounds. Ignores case, Unicode composition, whitespace and dash variants. Omit selector and provisions.',
+      ),
     selector: z
       .string()
       .trim()
       .optional()
       .describe(
-        'Versioned selector from dklaw_get_document or dklaw_get_provisions. When addresses are omitted, a blank or omitted selector reads the first page of the body.',
+        'Versioned selector from dklaw_get_document or dklaw_get_provisions. Without find or addresses, a blank or omitted selector reads the first page of the body.',
       ),
     offset: z
       .int()
       .nonnegative()
       .optional()
       .describe(
-        'Selector mode only. Zero-based Unicode code point offset, default zero. Use a versioned selector for nonzero offsets.',
+        'Selector or find mode only. Zero-based offset in matching parts for find, or Unicode code points for a text page. Defaults to zero. Text continuation requires a versioned selector.',
       ),
     limit: z
       .int()
       .positive()
       .optional()
-      .describe('Selector mode only. Maximum Unicode code points in a page, default 12000.'),
+      .describe(
+        'Selector or find mode only. Matching parts per find page (default 25, maximum 100) or Unicode code points per text page (default 12000).',
+      ),
   }),
   output: getProvisionsResult,
   errors: [
@@ -85,7 +91,7 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
       reason: 'invalid_provision_request',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'Address mode was combined with selector or page arguments, or a selector was malformed or unpinned for continuation.',
+      when: 'A find phrase is empty, selection modes conflict, addresses include paging arguments, or a selector is malformed or unpinned for continuation.',
       recovery:
         'Use dklaw_list_reference with topic provisions or copy a selector from dklaw_get_document. Use outline provisions there to page exact provision selectors.',
     },
@@ -118,7 +124,19 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     const { offset, limit, selector } = input;
     const provisions = input.provisions?.slice(0, provisionBatchSize);
     const remaining = input.provisions?.slice(provisionBatchSize);
-    if (provisions) {
+    const phrase = input.find === undefined ? undefined : normalizePhrase(input.find);
+    if (phrase !== undefined) {
+      if (!phrase || provisions || selector)
+        throw ctx.fail(
+          'invalid_provision_request',
+          'Use a nonblank find phrase without provisions or selector.',
+          {
+            recovery: {
+              hint: 'Send find with the phrase alone, or omit find to read provisions or a selector.',
+            },
+          },
+        );
+    } else if (provisions) {
       const supplied = [
         ...(selector ? ['selector'] : []),
         ...(offset !== undefined ? ['offset'] : []),
@@ -143,15 +161,28 @@ export const getProvisionsTool = tool('dklaw_get_provisions', {
     const resolved = await resolve(input.document, input.version, request);
     if (!resolved.found) return resolved;
     const graph = resolved.metadata;
-    const source = await loadDocumentText(graph, request, true);
-    const identity = documentIdentity(resolved, source.parsed, source.website);
-    identity.notices.push(...source.notices);
-    const results = readDocumentParts(source.tree, provisions, selector || 'body', offset, limit);
+    const source = await loadDocumentText(graph, request, 'text');
+    const { common } = await documentContext(
+      resolved,
+      source,
+      input.version,
+      'provisions',
+      request,
+    );
+    if (phrase && source.tree) {
+      const matches = findText(source.tree, phrase, offset, limit, graph.document.eli_path);
+      return { ...common, ...matches, notices: [...common.notices, ...matches.notices] };
+    }
+    const results = readDocumentParts(
+      source.tree,
+      provisions,
+      selector || 'body',
+      offset,
+      limit,
+      common.notices,
+    );
     return {
-      ...identity,
-      version: input.version,
-      pending_amendments: await pendingAmendments(graph, source.parsed, request, identity.notices),
-      links: graph.links,
+      ...common,
       results,
       ...(remaining?.length && {
         remaining_provisions: remaining,

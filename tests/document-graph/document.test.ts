@@ -4,6 +4,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getDocumentTool } from '../../src/mcp-server/tools/definitions/get-document.tool.js';
 import { getProvisionsTool } from '../../src/mcp-server/tools/definitions/get-provisions.tool.js';
+import { parseLexDania } from '../../src/services/document-text/lex-dania.js';
 import { invalidateSource } from '../../src/services/retsinformation-http/source.js';
 import { expectFailure, rendered } from '../discovery/http-fixture.js';
 import { eli, lexDania, output, publisher, websiteDocument } from './publisher-fixture.js';
@@ -54,6 +55,7 @@ describe('LexDania notes', () => {
     invalidateSource();
     publisher({
       [`${document}.json`]: eli(document, 'LOVH', {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(
         accession,
         `<DokumentIndhold>
@@ -109,6 +111,7 @@ describe('LexDania notes', () => {
 it('lists main provisions in source order with nested paths and usable selectors', async () => {
   publisher({
     [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`/api/document${nestedDocument}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
   });
   const result = getDocumentTool.output.parse(
@@ -146,6 +149,10 @@ it('lists main provisions in source order with nested paths and usable selectors
   ]);
   const [annex] = outline.annexes;
   const provision = outline.provisions[1];
+  for (const item of [...(outline.sections ?? []), ...outline.provisions, ...outline.annexes]) {
+    expect(item.selector).toMatch(/^v1:[a-f0-9]{12}:body\./);
+  }
+  expect(outline.body_selector).toMatch(/^v1:[a-f0-9]{12}:body$/);
   if (!annex || !provision) throw new Error('Expected annex and provision selectors.');
   for (const [selector, text] of [
     [annex.selector, 'Bilagsregel'],
@@ -164,9 +171,47 @@ it('lists main provisions in source order with nested paths and usable selectors
   }
 });
 
+describe('revision prefixes', () => {
+  const args = { document: nestedDocument, version: 'as_given' } as const;
+  const xml = lexDania(accession, nestedBody);
+  beforeEach(() => {
+    invalidateSource();
+    publisher({
+      [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+      [`/api/document${nestedDocument}`]: websiteDocument(accession, { editorialNotes: [] }),
+      [`${nestedDocument}/xml`]: xml,
+    });
+  });
+
+  it.each([64, 12, 13, 40, 63])(
+    'checks all %i digits for section and text selectors',
+    async (length) => {
+      const parsed = parseLexDania(await xml.clone().text(), nestedDocument);
+      if (parsed.kind !== 'lex_dania') throw new Error('Expected LexDania.');
+      const digest = parsed.tree.digest.slice(0, length);
+      const selector = `v1:${digest}:body.0.1`;
+      const section = (section_selector: string) =>
+        runToolContract(getDocumentTool, { ...args, outline: 'provisions', section_selector });
+      const text = (selector: string) => runToolContract(getProvisionsTool, { ...args, selector });
+      expect(output(await section(selector))).toMatchObject({ total: 2 });
+      expect(output(await text(selector))).toMatchObject({
+        results: [{ kind: 'text', text: expect.stringContaining('Indre regel') }],
+      });
+      const stale = selector.replace(
+        digest,
+        digest.slice(0, -1) + (digest.endsWith('0') ? '1' : '0'),
+      );
+      for (const run of [text, section]) {
+        expectFailure(await run(stale), JsonRpcErrorCode.Conflict, 'selector_changed', 'Refresh');
+      }
+    },
+  );
+});
+
 it('defaults to sections and pages the full or section-scoped provision sequence', async () => {
   publisher({
     [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`/api/document${nestedDocument}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
   });
   const compactResult = getDocumentTool.output.parse(
@@ -262,6 +307,7 @@ it('caps provision pages with a visible continuation and lists unsectioned acts'
   ).join('');
   publisher({
     [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${document}/xml`]: lexDania(accession, `<DokumentIndhold>${provisions}</DokumentIndhold>`),
   });
   const result = getDocumentTool.output.parse(
@@ -300,6 +346,7 @@ it('caps provision pages with a visible continuation and lists unsectioned acts'
 it('rejects mixed outline modes and selectors outside the selected outline', async () => {
   const calls = publisher({
     [`${nestedDocument}.json`]: eli(nestedDocument, 'LBKH', {}, accession),
+    [`/api/document${nestedDocument}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${nestedDocument}/xml`]: lexDania(accession, nestedBody),
   });
   for (const [args, hint] of [
@@ -346,6 +393,12 @@ it('follows the consolidation and distinguishes pending amendments and commencem
     [`${original}.json`]: eli(original, 'LOVH', { consolidated_by: [modern] }),
     [`${modern}.json`]: eli(modern, 'LBKH', { changed_by: [amendment, amendment] }, accession),
     [`${modern}/xml`]: lexDania(accession, body),
+    '/api/document/241483/references/1': Response.json({
+      documentId: 241483,
+      referenceGroups: [],
+      documentLinkGroups: [],
+      euReferenceGroups: [],
+    }),
     '/api/document/241483/timeline': Response.json(
       [
         { href: original, documentTypeId: 10, isMainLaw: true, isCurrentDocument: false },
@@ -364,6 +417,7 @@ it('follows the consolidation and distinguishes pending amendments and commencem
       expect(init?.method).toBe('POST');
       expect(init?.body).toBe('{"isRawHtml":false}');
       return websiteDocument(accession, {
+        editorialNotes: [],
         historicalCauseId: 70,
         caseHistoryReferenceGroup: [
           {
@@ -456,6 +510,7 @@ it('follows the consolidation and distinguishes pending amendments and commencem
     [
       `/api/document${modern}`,
       '/api/document/241483/timeline',
+      '/api/document/241483/references/1',
       `${original}.json`,
       `${modern}.json`,
       `${modern}/xml`,
@@ -467,6 +522,7 @@ it('reads the first ten addresses and preserves deferred addresses before valida
   const document = '/eli/lta/2024/792';
   publisher({
     [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${document}/xml`]: lexDania(accession, body),
   });
   const accepted = [
@@ -527,21 +583,27 @@ it('preserves a confirmed document miss for an oversized batch', async () => {
   expect(calls.map(({ pathname }) => pathname)).toEqual([`${document}.json`]);
 });
 
-it('keeps legacy outline metadata-only and pins the HTML stream for Unicode continuation', async () => {
+it('shares legacy editorial notes with the pinned HTML stream for Unicode continuation', async () => {
   const document = '/eli/lta/1999/413';
   const legacyAccession = 'B19990041305';
   const calls = publisher({
     [`${document}.json`]: eli(document, 'BEKH', {}, legacyAccession),
     [`${document}/xml`]: lexDania(legacyAccession),
     [`/api/document${document}`]: websiteDocument(legacyAccession, {
+      editorialNotes: ['Meddelelse'],
       documentHtml:
         '<div class="bjelke">Navigation</div><p>Ø🚲åæ</p><script>discard</script><p>Kyst</p>',
     }),
   });
   expect(output(await runToolContract(getDocumentTool, { document }))).toMatchObject({
     outline: { kind: 'legacy_text', guidance: expect.stringContaining('selector: "body"') },
+    editorial_notes: ['Meddelelse'],
   });
-  expect(calls.map(({ pathname }) => pathname)).toEqual([`${document}.json`, `${document}/xml`]);
+  expect(calls.map(({ pathname }) => pathname)).toEqual([
+    `${document}.json`,
+    `${document}/xml`,
+    `/api/document${document}`,
+  ]);
   const first = getProvisionsTool.output.parse(
     output(await runToolContract(getProvisionsTool, { document, selector: '  ', limit: 2 })),
   );
@@ -560,8 +622,11 @@ it('keeps legacy outline metadata-only and pins the HTML stream for Unicode cont
     ],
   });
   if (!first.found) throw new Error('Expected legacy text.');
+  expect(first.editorial_notes).toEqual(['Meddelelse']);
+  expect(calls).toHaveLength(3);
   const page = first.results?.[0];
   if (page?.kind !== 'legacy_text') throw new Error('Expected a legacy page.');
+  expect(page.selector).toMatch(/^v1:[a-f0-9]{12}:body$/);
   expect(page).toMatchObject({ text: 'Ø🚲', page: { offset: 0, limit: 2, next_offset: 2 } });
   const second = output(
     await runToolContract(getProvisionsTool, {
@@ -617,6 +682,7 @@ it('rejects mixed modes, unpinned offsets and changed publisher text', async () 
   let text = 'Gammel regel';
   const calls = publisher({
     [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${document}/xml`]: () =>
       lexDania(accession, `<DokumentIndhold><Linea><Char>${text}</Char></Linea></DokumentIndhold>`),
   });
@@ -690,6 +756,7 @@ it('returns an outline for an oversized modern provision and pages its largest b
   const longText = '🚲'.repeat(12_001);
   publisher({
     [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+    [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${document}/xml`]: lexDania(
       accession,
       `<DokumentIndhold><Paragraf localId="8"><Explicatus>§ 8.</Explicatus><Stk><Exitus><Linea><Char>${longText}</Char></Linea></Exitus></Stk></Paragraf></DokumentIndhold>`,
@@ -762,6 +829,7 @@ describe('amending and commencement sections are main provisions', () => {
   it('reads every section of an amending act and addresses its numbered changes', async () => {
     publisher({
       [`${amendingAct}.json`]: eli(amendingAct, 'LOVC', {}, accession),
+      [`/api/document${amendingAct}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${amendingAct}/xml`]: lexDania(accession, amendingActBody),
     });
     const result = getProvisionsTool.output.parse(
@@ -804,6 +872,7 @@ describe('amending and commencement sections are main provisions', () => {
   it('outlines amending and top-level commencement sections like Paragraf', async () => {
     publisher({
       [`${amendingAct}.json`]: eli(amendingAct, 'LOVC', {}, accession),
+      [`/api/document${amendingAct}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${amendingAct}/xml`]: lexDania(accession, amendingActBody),
     });
     const result = getDocumentTool.output.parse(
@@ -829,6 +898,7 @@ describe('amending and commencement sections are main provisions', () => {
     const document = '/eli/lta/2025/6961';
     publisher({
       [`${document}.json`]: eli(document, 'LOVH', {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(
         accession,
         `<DokumentIndhold>
@@ -908,6 +978,7 @@ describe('amending and commencement sections are main provisions', () => {
     const document = '/eli/lta/2025/12981';
     publisher({
       [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(
         accession,
         `<DokumentIndhold>
@@ -945,6 +1016,7 @@ describe('amending and commencement sections are main provisions', () => {
     const [block, ...others] = outline.outline.commencement;
     expect(others).toEqual([]);
     if (!block) throw new Error('Expected the Ikraft block as commencement.');
+    expect(block.selector).toMatch(/^v1:[a-f0-9]{12}:body\./);
     expect(
       output(
         await runToolContract(getProvisionsTool, {
@@ -994,6 +1066,7 @@ describe('a bill outline lists its remarks beside its provisions', () => {
   async function sections(document: string, code: string, body: string) {
     publisher({
       [`${document}.json`]: eli(document, code, {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(accession, body),
     });
     const { outline } = getDocumentTool.output.parse(
@@ -1140,6 +1213,7 @@ describe('oversized address outlines list addressable parts', () => {
     const document = '/eli/lta/2026/9531';
     publisher({
       [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(accession, chapterBody),
     });
     const read = async (provisions: string[]) =>
@@ -1176,6 +1250,7 @@ describe('oversized address outlines list addressable parts', () => {
     for (const [index, result] of readBack.entries()) {
       const part = parts[index];
       if (!part) throw new Error('Expected one result per part.');
+      expect(part.selector).toMatch(/^v1:[a-f0-9]{12}:body\./);
       if (result.kind === 'outline') {
         expect(result.selector).toBe(part.selector);
         continue;
@@ -1199,6 +1274,7 @@ describe('oversized address outlines list addressable parts', () => {
     const document = '/eli/lta/2026/9532';
     publisher({
       [`${document}.json`]: eli(document, 'LBKH', {}, accession),
+      [`/api/document${document}`]: websiteDocument(accession, { editorialNotes: [] }),
       [`${document}/xml`]: lexDania(
         accession,
         `<DokumentIndhold>
@@ -1229,6 +1305,120 @@ describe('oversized address outlines list addressable parts', () => {
         parts: [{ label: 'Afsnit I / Kapitel 1' }, { label: 'Afsnit II / Kapitel 1' }],
       },
     ]);
+  });
+});
+
+describe('printed sections and subsections', () => {
+  const args = { document: modern, version: 'as_given' } as const;
+  const read = async (provisions: string[]) =>
+    getProvisionsTool.output.parse(
+      output(await runToolContract(getProvisionsTool, { ...args, provisions })),
+    );
+  beforeEach(() => {
+    invalidateSource();
+    publisher({
+      [`${modern}.json`]: eli(modern, 'LBKH', {}, accession),
+      [`/api/document${modern}`]: websiteDocument(accession, { editorialNotes: [] }),
+      [`${modern}/xml`]: lexDania(
+        accession,
+        `<DokumentIndhold>
+        <Kapitel localId="4"><Explicatus>Kapitel 4</Explicatus>
+          <Paragraf localId="31D,"><Explicatus>§ 31 D,</Explicatus>
+            <Stk><Linea>${'x'.repeat(11999)}</Linea></Stk>
+            <Stk><Explicatus>Stk.&#160;2-5.</Explicatus><Linea>(Ophævet)</Linea></Stk>
+            <Stk><Explicatus>Stk. 6</Explicatus><Index>
+              <Indentatio formaInd="Nummer"><Explicatus>1)</Explicatus><Index>
+                <Indentatio formaInd="Litra"><Explicatus>b)</Explicatus><Linea>Regel.</Linea></Indentatio>
+              </Index></Indentatio>
+            </Index></Stk>
+            <Stk><Explicatus>Stk. 7 og 9.</Explicatus><Linea>Par</Linea></Stk>
+            <Stk><Explicatus>Stk. 10.-11.</Explicatus><Linea>Interval</Linea></Stk>
+          </Paragraf>
+          <Paragraf localId="36–40"><Explicatus>§§ 36–40.</Explicatus><Stk><Linea>Gruppe</Linea></Stk></Paragraf>
+          <Paragraf localId="15cog15e"><Explicatus>§§ 15 c og 15 e.</Explicatus><Stk><Linea>To</Linea></Stk></Paragraf>
+        </Kapitel>
+        <Paragraf localId="42"><Explicatus>§ 42.</Explicatus>
+          <Stk><Explicatus>Stk. 3.</Explicatus><Linea>A</Linea></Stk>
+          <Stk><Linea>B</Linea></Stk>
+          <Stk><Explicatus>Stk. 3.</Explicatus><Linea>C</Linea></Stk>
+        </Paragraf>
+      </DokumentIndhold>`,
+      ),
+    });
+  });
+
+  it('never infers a number from a later unlabelled block', async () => {
+    expect((await read(['§ 42, stk. 2'])).results).toMatchObject([{ kind: 'not_found' }]);
+  });
+
+  it('addresses each printed block once and preserves gaps and ambiguity', async () => {
+    const result = await read([
+      '§ 31 D,',
+      ...[4, 6, 7, 8, 9, 11].map((n) => `§ 31 d, stk. ${n}`),
+      '§ 42, stk. 1',
+      '§ 42, stk. 2',
+      '§ 42, stk. 3',
+    ]);
+    expect(result.results).toMatchObject([
+      { kind: 'outline', parts: [1, 2, 6, 7, 10].map((n) => ({ label: `§ 31 d, stk. ${n}` })) },
+      { kind: 'found', label: 'Stk.\u00a02-5.', text: 'Stk.\u00a02-5.\n(Ophævet)' },
+      { kind: 'found', label: '§ 31 d, stk. 6', text: expect.stringContaining('Regel.') },
+      { kind: 'found', label: 'Stk. 7 og 9.' },
+      { kind: 'not_found' },
+      { kind: 'found', label: 'Stk. 7 og 9.' },
+      { kind: 'found', label: 'Stk. 10.-11.' },
+      { kind: 'not_found' },
+      { kind: 'not_found' },
+      { kind: 'outline', parts: [{ label: 'Stk. 3.' }, { label: 'Stk. 3.' }] },
+    ]);
+    for (const outline of [result.results?.[0], result.results?.[9]]) {
+      if (outline?.kind !== 'outline') throw new Error('Expected outline.');
+      for (const { selector, label } of outline.parts) {
+        expect(selector).toMatch(/^v1:[a-f0-9]{12}:body\./);
+        const page = getProvisionsTool.output.parse(
+          output(await runToolContract(getProvisionsTool, { ...args, selector })),
+        ).results?.[0];
+        if (page?.kind !== 'text') throw new Error('Expected text.');
+        if (label.startsWith('§'))
+          expect((await read([label])).results).toMatchObject([{ kind: 'found', text: page.text }]);
+      }
+    }
+  });
+
+  it('reads grouped labels copied from oversized chapters and only the named members of a pair', async () => {
+    const chapter = (await read(['Kapitel 4'])).results?.[0];
+    if (chapter?.kind !== 'outline') throw new Error('Expected chapter outline.');
+    const labels = chapter.parts.map((part) => part.label);
+    expect(labels).toEqual(['§ 31 d', '§§ 36-40', '§§ 15 c og 15 e']);
+    expect((await read([...labels, '§ 38', '§ 15 c', '§ 15 d', '§ 15 e'])).results).toMatchObject([
+      { kind: 'outline' },
+      { label: '§§ 36–40.' },
+      { label: '§§ 15 c og 15 e.' },
+      { label: '§§ 36–40.' },
+      { label: '§§ 15 c og 15 e.' },
+      { kind: 'not_found' },
+      { label: '§§ 15 c og 15 e.' },
+    ]);
+  });
+
+  it('keeps a sentence qualifier in the request but reads and labels the containing unit', async () => {
+    const plain = [
+      '§ 31 d',
+      '§ 31 d, stk. 6',
+      '§ 31 d, stk. 6, nr. 1',
+      '§ 31 d, stk. 6, nr. 1, litra b',
+    ];
+    const qualified = plain.map(
+      (address, i) => `${address}, ${['2. pkt.', '2. punktum', '1. og 2. pkt.', '1.-3. pkt.'][i]}`,
+    );
+    const control = await read(plain);
+    const actual = await read(qualified);
+    expect(actual.results).toEqual(
+      control.results?.map((row, i) => ({ ...row, address: qualified[i] })),
+    );
+    for (const address of qualified) expect(actual.notices?.join(' ')).toContain(address);
+    expect(actual.notices?.join(' ')).toMatch(/whole|entire/i);
+    expect(control.notices?.join(' ')).not.toMatch(/sentence/i);
   });
 });
 
@@ -1315,10 +1505,12 @@ describe('argument refusals name the conflicting arguments', () => {
     expect(calls).toEqual([]);
   });
 
-  it('marks the selector page arguments of dklaw_get_provisions as selector mode only', () => {
+  it('marks paging arguments as selector or find mode only and distinguishes their units', () => {
     const { offset, limit } = getProvisionsTool.input.shape;
     for (const field of [offset, limit])
-      expect(field.description).toMatch(/^Selector mode only\. /);
+      expect(field.description).toMatch(
+        /^Selector or find mode only\. .*matching parts.*Unicode code points/i,
+      );
   });
 
   it('names provision-mode arguments sent with the section outline before any upstream request', async () => {
@@ -1386,7 +1578,14 @@ describe('outline none omits the outline and keeps every other field', () => {
         accession,
       ),
       [`${modernDocument}/xml`]: lexDania(accession, nestedBody),
+      '/api/document/241483/references/1': Response.json({
+        documentId: 241483,
+        referenceGroups: [],
+        documentLinkGroups: [],
+        euReferenceGroups: [],
+      }),
       [`/api/document${modernDocument}`]: websiteDocument(accession, {
+        editorialNotes: [],
         caseHistoryReferenceGroup: [
           {
             heading: 'Lovforslag',
@@ -1427,6 +1626,7 @@ describe('outline none omits the outline and keeps every other field', () => {
       `${modernDocument}.json`,
       `${modernDocument}/xml`,
       `/api/document${modernDocument}`,
+      '/api/document/241483/references/1',
     ]);
   });
 
@@ -1434,13 +1634,17 @@ describe('outline none omits the outline and keeps every other field', () => {
     const calls = publisher({
       [`${legacyDocument}.json`]: eli(legacyDocument, 'BEKH', {}, legacyAccession),
       [`${legacyDocument}/xml`]: lexDania(legacyAccession),
+      [`/api/document${legacyDocument}`]: websiteDocument(legacyAccession, {
+        editorialNotes: ['Legacy note'],
+      }),
     });
     expect(
       output(await runToolContract(getDocumentTool, { document: legacyDocument, outline: 'none' })),
-    ).toMatchObject({ found: true, outline: none });
+    ).toMatchObject({ found: true, outline: none, editorial_notes: ['Legacy note'] });
     expect(calls.map(({ pathname }) => pathname)).toEqual([
       `${legacyDocument}.json`,
       `${legacyDocument}/xml`,
+      `/api/document${legacyDocument}`,
     ]);
   });
 
@@ -1499,6 +1703,7 @@ describe('outline labels resolve as provision addresses', () => {
 </DokumentIndhold>`;
   const routes = () => ({
     [`${labelledDocument}.json`]: eli(labelledDocument, 'LBKH', {}, accession),
+    [`/api/document${labelledDocument}`]: websiteDocument(accession, { editorialNotes: [] }),
     [`${labelledDocument}/xml`]: lexDania(accession, labelledBody),
   });
   const readAddresses = async (provisions: string[]) =>

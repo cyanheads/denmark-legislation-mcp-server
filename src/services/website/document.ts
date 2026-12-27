@@ -1,10 +1,11 @@
 /**
- * @fileoverview Resolve website document IDs and read legacy text or optional parliamentary history.
+ * @fileoverview Resolve website document IDs and read notes, legacy text and parliamentary history.
  * @module services/website/document
  */
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import type { EliMetadata } from '../eli/metadata.js';
+import { metadataText } from '../eli/metadata-text.js';
 import { type RequestContext, readJson } from '../retsinformation-http/source.js';
 import { cachedSearchId, rememberWebsiteId, search } from './search.js';
 
@@ -22,7 +23,9 @@ const detail = z
       id: z.int().positive(),
       accessionNumber: z.string().min(1),
       shortName: z.string(),
-      title: z.string(),
+      title: z.string().transform(metadataText),
+      // A missing or malformed note list must not suppress usable HTML or history.
+      editorialNotes: z.array(z.string()).optional().catch(undefined),
       isHistorical: z.boolean(),
       documentHtml: z.string().nullish(),
       historicalDate: z.string().nullish(),
@@ -50,6 +53,7 @@ const documentReads = new WeakMap<RequestContext, Map<string, Promise<WebsiteDoc
 export async function websiteDocument(
   metadata: EliMetadata,
   request: RequestContext,
+  readRequest = request,
 ): Promise<WebsiteDocument | null> {
   request.signal.throwIfAborted();
   const path = metadata.document.eli_path;
@@ -60,7 +64,7 @@ export async function websiteDocument(
   }
   let pending = reads.get(path);
   if (!pending) {
-    pending = readJson(`/api/document${path}`, request, 'document').then((raw) => {
+    pending = readJson(`/api/document${path}`, readRequest, 'document').then((raw) => {
       if (raw === null) return null;
       const result = detail.safeParse(raw);
       const row = result.success ? result.data[0] : undefined;

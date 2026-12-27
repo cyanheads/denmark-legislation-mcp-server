@@ -13,7 +13,7 @@ export const documentInput = z
   .string()
   .refine((value) => Boolean(value.trim()), 'Document must not be blank.')
   .describe(
-    'ELI URL or path, accession number, dated Danish citation, Ombudsman citation such as FOU nr 2026.2, or exact popular title.',
+    'ELI URL or path, accession number, dated or number/year citation such as LBK 289/2024, bill such as 2024/1 LSF 141, Ombudsman citation such as FOU nr 2026.2, or exact popular title.',
   );
 export const documentVersion = z.enum(['as_given', 'current']);
 
@@ -30,11 +30,18 @@ const amendment = eliSchema
     accession: optionalText('Source accession number of the later amendment.'),
     signed_on: z.iso.date().optional().describe('Source signing date of the amendment.'),
     title: optionalText('Source title of the amendment.'),
-    paragraph: optionalText('Amending provision in the later document, where reported.'),
+    paragraph: optionalText(
+      'Amending sections in source order, where reported. Pass each address separately in provisions on the later document, for example ["§ 3", "§ 7"] for "§ 3, § 7".',
+    ),
   })
   .describe('Source citation for an amendment absent from the selected text.');
 const common = resolutionSuccessSchema.extend({
   version: documentVersion.describe('Applied version selection.'),
+  editorial_notes: stringList('Publisher editorial notes in source order.')
+    .optional()
+    .describe(
+      'Verbatim editorial notes for this revision, when supplied. A notice indicates if the check failed.',
+    ),
   pending_amendments: z
     .array(amendment)
     .describe(
@@ -309,7 +316,7 @@ const result = z
         label: z
           .string()
           .describe(
-            'The address in normalized form, or the source label of a chapter, annex or §§ range.',
+            'The containing unit’s address or the source label of a chapter, annex, grouped section or grouped subsection.',
           ),
         title: optionalText('Title of the selected chapter or section, where present.'),
         parts: z
@@ -345,6 +352,31 @@ const result = z
 /** Successful text selection result or an ordinary resolution miss. */
 export const getProvisionsResult = flatResult(
   common.extend({
+    matches: z
+      .array(
+        z
+          .object({
+            label,
+            headings: stringList('Headings containing this part.'),
+            selector,
+            occurrences: z
+              .int()
+              .positive()
+              .describe('Non-overlapping phrase occurrences assigned to this part.'),
+            excerpt: z
+              .string()
+              .describe('Source text around the first occurrence, with original spelling.'),
+            offset: count(
+              'Unicode code point offset of the first occurrence within this selector.',
+            ),
+          })
+          .describe('One part containing the phrase.'),
+      )
+      .describe('Matching parts in order of first occurrence.'),
+    total: count('Number of matching parts in the selected revision.'),
+    next_offset: count('Next row offset for the same find phrase.')
+      .nullable()
+      .describe('Next find offset, or null at the end.'),
     results: z
       .array(result)
       .describe('Requested addresses in input order or one body or selector result.'),
@@ -355,7 +387,7 @@ export const getProvisionsResult = flatResult(
     has_more: z
       .boolean()
       .describe(
-        'Whether addresses remain, a text page has a next offset, or an address returned a continuation outline.',
+        'Whether addresses remain, a text or match page has a next offset, or an address returned a continuation outline.',
       ),
   }),
 );
