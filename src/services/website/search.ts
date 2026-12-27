@@ -9,7 +9,14 @@ import { parseDanishDate } from '../eli/calendar.js';
 import { documentSummarySchema } from '../eli/document-summary.js';
 import { parseEli } from '../eli/identifier.js';
 import { classificationById, documentTypeByCode } from '../reference/document-types.js';
-import { type RequestContext, readJson } from '../retsinformation-http/source.js';
+import {
+  type RequestContext,
+  readAdvancedSearch,
+  readJson,
+} from '../retsinformation-http/source.js';
+import type { advancedSearch } from './advanced-search.js';
+
+type SearchQuery = URLSearchParams | ReturnType<typeof advancedSearch>;
 
 const endpoint = '/api/documentsearch';
 /** Retsinformation rejects pages whose exclusive end exceeds this row count. */
@@ -100,15 +107,24 @@ function unavailable(message: string) {
 }
 
 async function readPage(
-  query: URLSearchParams,
+  query: SearchQuery,
   page: number,
   limit: number,
   request: RequestContext,
 ): Promise<SearchEnvelope> {
-  const params = new URLSearchParams(query);
-  params.set('page', String(page));
-  params.set('ps', String(limit));
-  const result = envelopeSchema.safeParse(await readJson(`${endpoint}?${params}`, request));
+  let raw: unknown;
+  if (query instanceof URLSearchParams) {
+    const params = new URLSearchParams(query);
+    params.set('page', String(page));
+    params.set('ps', String(limit));
+    raw = await readJson(`${endpoint}?${params}`, request);
+  } else {
+    raw = await readAdvancedSearch(
+      JSON.stringify({ ...query, pageNumber: page, pageSize: limit }),
+      request,
+    );
+  }
+  const result = envelopeSchema.safeParse(raw);
   if (!result.success) throw unavailable('Retsinformation returned a malformed search response.');
   return result.data;
 }
@@ -159,14 +175,16 @@ function normalizeDocument(row: z.infer<typeof rowSchema>): z.infer<typeof searc
 
 /** Read one validated upstream page; repeated dt parameters retain their order. */
 export async function search(
-  query: URLSearchParams,
+  query: SearchQuery,
   page: number,
   limit: number,
   request: RequestContext,
 ): Promise<SearchPage> {
-  for (const key of query.keys()) {
-    if (!searchParams.has(key))
-      throw new Error('Unsupported internal Retsinformation search parameter.');
+  if (query instanceof URLSearchParams) {
+    for (const key of query.keys()) {
+      if (!searchParams.has(key))
+        throw new Error('Unsupported internal Retsinformation search parameter.');
+    }
   }
   const offset = page * limit;
   // A partial last page is a suffix of the final 100-row upstream page.

@@ -20,7 +20,10 @@ export function requestContext(signal: AbortSignal): RequestContext {
   };
 }
 
-type Kind = 'json' | 'document' | 'harvest' | 'xml' | 'atom';
+type SourceRead =
+  | { kind: 'json' | 'document' | 'harvest' | 'xml' | 'atom'; path: string }
+  | { kind: 'advanced'; body: string };
+type Kind = SourceRead['kind'];
 const website = createPacer({ name: 'retsinformation', maxConcurrent: 2, maxQueueDepth: 128 });
 const harvest = createPacer({
   name: 'retsinformation-harvest',
@@ -29,11 +32,15 @@ const harvest = createPacer({
   maxQueueDepth: 8,
 });
 const websiteOrigin = 'https://www.retsinformation.dk';
+const advancedPath = '/api/extremesearch';
+/** Public endpoint named in search provenance. */
+export const advancedSearchUrl = websiteOrigin + advancedPath;
 const harvestOrigin = 'https://api.retsinformation.dk';
 const transientStatuses = new Set([408, 429, 500, 502, 503, 504]);
 const accept = {
   json: 'application/json, application/ld+json',
   document: 'application/json',
+  advanced: 'application/json',
   harvest: 'application/json',
   xml: 'application/xml, text/xml',
   atom: 'application/atom+xml, application/xml, text/xml',
@@ -44,6 +51,7 @@ const routes = {
     pathname === '/api/documentsearch' ||
     /^\/api\/document\/\d+\/(?:timeline|references\/[01])$/.test(pathname),
   document: (pathname) => pathname.startsWith('/api/document/eli/'),
+  advanced: (pathname) => pathname === advancedPath,
   harvest: (pathname) => pathname === '/v1/Documents',
   xml: (pathname) => pathname.startsWith('/eli/') && pathname.endsWith('/xml'),
   atom: (pathname) => pathname === '/eli/eli-update-feed.atom',
@@ -69,8 +77,11 @@ function unavailable(message: string, retryable: boolean) {
   return serviceUnavailable(message, { reason: 'source_unavailable', retryable });
 }
 
-function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<string | null> {
-  const url = sourceUrl(path, kind);
+function fetchSource(source: SourceRead, signal: AbortSignal): Promise<string | null> {
+  const { kind } = source;
+  const url = sourceUrl(kind === 'advanced' ? advancedPath : source.path, kind);
+  const body =
+    kind === 'advanced' ? source.body : kind === 'document' ? '{"isRawHtml":false}' : undefined;
   const pacer = kind === 'harvest' ? harvest : website;
   return withRetry(
     ({ signal: attemptSignal }) =>
@@ -88,12 +99,12 @@ function fetchSource(path: string, kind: Kind, signal: AbortSignal): Promise<str
               'User-Agent':
                 'denmark-legislation-mcp-server (+https://github.com/cyanheads/denmark-legislation-mcp-server)',
             });
-            if (kind === 'document') headers.set('Content-Type', 'application/json');
+            if (body !== undefined) headers.set('Content-Type', 'application/json');
             const response = await fetch(url, {
               headers,
               signal: readSignal,
               redirect: 'manual',
-              ...(kind === 'document' ? { method: 'POST', body: '{"isRawHtml":false}' } : {}),
+              ...(body !== undefined ? { method: 'POST', body } : {}),
             });
             if (!response.ok) {
               await response.body?.cancel();
@@ -183,14 +194,14 @@ export function invalidateSource(): void {
   cache.clear();
 }
 
-async function read(path: string, kind: Kind, request: RequestContext): Promise<string | null> {
-  const key = `${revision}:${kind}:${path}`;
+async function read(source: SourceRead, request: RequestContext): Promise<string | null> {
+  const key = `${revision}:${source.kind}:${source.kind === 'advanced' ? source.body : source.path}`;
   const signal = request.signal;
   signal.throwIfAborted();
   let existing = flights.get(key);
   if (!existing) {
     const controller = new AbortController();
-    const promise = fetchSource(path, kind, controller.signal).finally(() => {
+    const promise = fetchSource(source, controller.signal).finally(() => {
       if (flights.get(key)?.controller === controller) flights.delete(key);
     });
     existing = { controller, readers: 0, promise };
@@ -230,7 +241,13 @@ export async function readJson(
   request: RequestContext,
   kind: 'json' | 'document' | 'harvest' = 'json',
 ): Promise<unknown> {
-  const text = await read(path, kind, request);
+  const text = await read({ path, kind }, request);
+  return text === null ? null : parseJson(text);
+}
+
+/** POST a read-only search to the fixed advanced endpoint under the website request budget. */
+export async function readAdvancedSearch(body: string, request: RequestContext): Promise<unknown> {
+  const text = await read({ kind: 'advanced', body }, request);
   return text === null ? null : parseJson(text);
 }
 
@@ -267,5 +284,5 @@ export function readText(
   request: RequestContext,
   kind: 'xml' | 'atom',
 ): Promise<string | null> {
-  return read(path, kind, request);
+  return read({ path, kind }, request);
 }

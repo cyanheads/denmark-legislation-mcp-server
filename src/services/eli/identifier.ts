@@ -18,7 +18,14 @@ const aliasPath =
 const suffix = /^(?:\/dan)?(?:[./](?:xml|html|pdf|json))?$/i;
 const typeWord = /^([\p{L}\d]+)\.?(?=\s|$)/u;
 const citationStart = /^(?:nr\.?(?=\s|[0-9]|$)|\d)/i;
-const datedCitation = /^(?:nr\.?\s*)?([1-9]\d*)\s+af\s+(.+)$/i;
+const datedCitation = /^(?:nr\.?\s*)?([1-9]\d*)\s+af\s+(\S.*)$/i;
+const numberedCitation = /^(?:nr\.?\s*)?([1-9]\d*)(?:\s*\/\s*|\s+(?:af|fra)\s+)(\d{4})$/i;
+const billSession = /^(\d{4})\s*\/\s*([1-9]\d*)\s+LSF\s+([1-9]\d*)(?:\s*([a-z]))?$/i;
+const billSpan = /^L\s*([1-9]\d*)(?:\s*([a-z]))?\s*\(\s*(\d{4})\s*\p{Dash}\s*(\d{2}|\d{4})\s*\)$/iu;
+
+function billNumber(digits: string, letter: string | undefined) {
+  return letter ? [digits, letter.toUpperCase()].join(' ') : digits;
+}
 const ombudsmanCitation = /^(?:nr\.?\s*)?(\d{4})\.(0*[1-9]\d*)$/i;
 
 /**
@@ -102,8 +109,18 @@ const ombudsmanTypes = new Map([
   ['edp', ['EDPH', 'EDPC']],
 ]);
 
+/** Website number searches use the parliamentary year for bills and the ELI year otherwise. */
+export type NumberedIdentifier = {
+  kind: 'numbered' | 'bill';
+  number: string;
+  year: string;
+  typeCodes: readonly string[];
+  session?: string;
+};
+
 /** Parsed document identifier, with the evidence expected from an alias response. */
 export type Identifier =
+  | NumberedIdentifier
   | { kind: 'canonical'; path: string; eli: Eli }
   | { kind: 'accession'; path: string; accession: string }
   | { kind: 'dated'; path: string; date: string; number: string; typeCodes: readonly string[] }
@@ -111,7 +128,7 @@ export type Identifier =
   | { kind: 'title'; title: string };
 
 /** An identifier that names a source path rather than a popular title. */
-export type ExplicitIdentifier = Exclude<Identifier, { kind: 'title' }>;
+export type ExplicitIdentifier = Extract<Identifier, { path: string }>;
 
 /** Normalizes a verified accession without making a source request. */
 export function parseAccession(input: string): string | null {
@@ -159,11 +176,15 @@ function datedIdentifier(route: string, date: string | null, number: string): Id
 }
 
 /** Retsinformation routes years 1600–2199 to year-bearing ELI metadata endpoints. */
-export function isRoutedIdentifier(identifier: ExplicitIdentifier): boolean {
+export function isRoutedIdentifier(identifier: ExplicitIdentifier | NumberedIdentifier): boolean {
   if (identifier.kind === 'accession') return true;
   if (identifier.kind === 'canonical' && identifier.path.startsWith('/eli/ft/')) return true;
   const year = Number(
-    identifier.kind === 'dated' ? identifier.date.slice(0, 4) : identifier.path.split('/')[3],
+    'year' in identifier
+      ? identifier.year
+      : identifier.kind === 'dated'
+        ? identifier.date.slice(0, 4)
+        : identifier.path.split('/')[3],
   );
   return year >= 1600 && year <= 2199;
 }
@@ -208,12 +229,38 @@ export function parseIdentifier(input: string): Identifier | null {
   }
   const accession = parseAccession(value);
   if (accession) return { kind: 'accession', path: `/eli/accn/${accession}`, accession };
+  const bill = billSession.exec(value);
+  if (bill?.[1] && bill[2] && bill[3])
+    return {
+      kind: 'bill',
+      year: bill[1],
+      session: bill[2],
+      number: billNumber(bill[3], bill[4]),
+      typeCodes: ['LSFL'],
+    };
+  const span = billSpan.exec(value);
+  if (span?.[1] && span[3] && span[4]) {
+    const end = String(Number(span[3]) + 1).padStart(4, '0');
+    if (span[4] !== end && span[4] !== end.slice(-2)) return null;
+    return {
+      kind: 'bill',
+      year: span[3],
+      number: billNumber(span[1], span[2]),
+      typeCodes: ['LSFL'],
+    };
+  }
+  if (/^L(?:SF)?(?:$|\s*(?:\d|\(|nr\b))/i.test(value)) return null;
   const type = typeWord.exec(value);
   if (type?.[1]) {
     const tail = value.slice(type[0].length).trim();
     const word = type[1].toLowerCase();
     const route = citationRoutes.get(word);
     if (route && citationStart.test(tail)) {
+      const numbered = numberedCitation.exec(tail);
+      // The dated LOV alias includes consolidations, but number searches distinguish LBK.
+      const typeCodes = route === 'regel/lov' ? ['LOVH', 'LOVC'] : aliasRoutes.get(route);
+      if (numbered?.[1] && numbered[2] && typeCodes)
+        return { kind: 'numbered', number: numbered[1], year: numbered[2], typeCodes };
       const citation = datedCitation.exec(tail);
       if (!citation?.[1] || !citation[2]) return null;
       return datedIdentifier(route, parseCitationDate(citation[2]), citation[1]);

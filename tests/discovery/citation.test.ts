@@ -1159,11 +1159,12 @@ describe('rule, decision, and Ombudsman short-name citations', () => {
     function expectLinear(make: (size: number) => string, boundMs = 500): void {
       const perCall = (text: string) => {
         const calls = Math.max(1, Math.round(largest / text.length));
-        parseIdentifier(text);
+        const parse = text.startsWith('§') ? parseCitation : parseIdentifier;
+        parse(text);
         const least = Math.min(
           ...Array.from({ length: 5 }, () =>
             cpuMs(() => {
-              for (let call = 0; call < calls; call++) parseIdentifier(text);
+              for (let call = 0; call < calls; call++) parse(text);
             }),
           ),
         );
@@ -1189,6 +1190,16 @@ describe('rule, decision, and Ombudsman short-name citations', () => {
       ['type word with digits', (size: number) => `${fill('a1', size)}.x`],
       ['dated number gap', (size: number) => `VEJ nr 1${fill(' ', size)}x`],
       ['dated nr gap', (size: number) => `KEN nr${fill(' ', size)}x`],
+      ['dated gap before a broken line', (size: number) => `LOV 1 af ${fill(' ', size)}x\ny`],
+      ['numbered gap', (size: number) => `LOV 1${fill('  \r\n', size)}fra 2024`],
+      ['numbered digits', (size: number) => `LOV ${fill('1', size)}/2024`],
+      ['bill number', (size: number) => `L ${fill('1', size)}x`],
+      ['bill session', (size: number) => `2022/${fill('1', size)} LSF 2`],
+      ['bill gap', (size: number) => `L 1${fill(' ', size)}x`],
+      ['bill openers', (size: number) => `L 1 ${fill('(', size)}\ny`],
+      ['section separator', (size: number) => `§ 1, litra i ${fill('i ', size)}Lov`],
+      ['section gap', (size: number) => `§ 1${fill('  \r\n', size)}i Lov`],
+      ['section line', (size: number) => `§ 1 i ${fill('x', size)}\ny`],
       ['dated date line', (size: number) => `VEJ nr 1 af ${fill('§1 x', size)}\ny`],
       ['dated line breaks', (size: number) => `VEJ nr 1${fill('  \r\n', size)}af x`],
       ['Ombudsman nr gap', (size: number) => `FOU nr${fill(' ', size)}x`],

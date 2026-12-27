@@ -12,53 +12,43 @@ import {
   resolveTypeFilters,
 } from '../../../services/reference/document-types.js';
 import { ministryFilterSchema, resolveMinistry } from '../../../services/reference/ministries.js';
-import { requestContext } from '../../../services/retsinformation-http/source.js';
+import {
+  advancedSearchUrl,
+  requestContext,
+} from '../../../services/retsinformation-http/source.js';
+import { advancedSearch, validAdvancedTerm } from '../../../services/website/advanced-search.js';
 import {
   maxSearchPageSize,
   search,
   searchDocumentSchema,
   searchWindowSize,
 } from '../../../services/website/search.js';
+import {
+  appliedFiltersSchema,
+  billStatusSchema,
+  orderSchema,
+  ordinarySearch,
+  statusSchema,
+} from '../../../services/website/search-filters.js';
 import { hasInvalidSearchOperators } from '../../../services/website/search-operators.js';
 
-const source = 'https://www.retsinformation.dk/api/documentsearch';
+const ordinarySearchUrl = 'https://www.retsinformation.dk/api/documentsearch';
 const defaultLimit = 25;
-const statusSchema = z.enum(['current', 'all']);
-const orderSchema = z.enum(['relevance', 'newest']);
 const isoDateSchema = z.iso.date();
 const unsupportedSearchCharacters = /[(){}!:^[\]\\]/u;
+const citationHint = 'Resolve the citation directly with dklaw_lookup_citation.';
 const celexPattern =
   /^(?:[CE]\d{4}[A-Z][A-Z0-9/()_-]*|C\/\d{4}\/\d{5}|[0-9]\d{4}[A-Z]{1,3}(?:\d[A-Z0-9/()_-]*)?)$/u;
 
-const appliedFiltersSchema = z
-  .object({
-    query: z.string().optional().describe('Applied Danish search terms.'),
-    popular_title: z.string().optional().describe('Applied exact popular title.'),
-    document_types: z
-      .array(z.string().describe('Supplied type code, name or alias.'))
-      .optional()
-      .describe('Requested document types.'),
-    document_type_ids: z
-      .array(z.int().describe('Resolved numeric website document type ID.'))
-      .optional()
-      .describe('Applied website type IDs after intersecting filters.'),
-    classification: classificationSchema.optional().describe('Requested document category.'),
-    ministry: z.string().optional().describe('Resolved Danish ministry or authority name.'),
-    ministry_id: z.int().optional().describe('Applied website ministry ID.'),
-    celex: z.string().optional().describe('Applied CELEX identifier in uppercase.'),
-    year_from: z.int().optional().describe('Applied first signing or session year, inclusive.'),
-    year_to: z.int().optional().describe('Applied last signing or session year, inclusive.'),
-    published_from: z.string().optional().describe('Applied first publication date, inclusive.'),
-    status: statusSchema.describe('Applied current or historical document selection.'),
-    order: orderSchema.describe('Applied result order.'),
-  })
-  .describe('Normalized filters sent to Retsinformation, including defaults.');
+function normalizeTerm(value?: string) {
+  return value?.normalize('NFC').replace(/[“”„‟»«]/gu, '"') || undefined;
+}
 
 /** Search Danish legislation and related records and return a page of canonical ELI links. */
 export const searchDocumentsTool = tool('dklaw_search_documents', {
   title: 'Search Danish legislation',
   description:
-    'Search Retsinformation using Danish terms, an exact popular title, document types, a ministry, a CELEX identifier, or dates. Results carry canonical ELI links for dklaw_get_document. Use dklaw_list_reference to find exact document types and ministries. Use dklaw_lookup_citation to resolve a known Danish citation.',
+    'Search Retsinformation by Danish text, title, parliamentary case status, exact popular title, document type, ministry, CELEX or dates. Pass a result ELI to dklaw_get_document or use find in dklaw_get_provisions to locate a full-text match. Use dklaw_list_reference for types and ministries or dklaw_lookup_citation for a known citation.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -66,7 +56,19 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       .trim()
       .optional()
       .describe(
-        'Danish full-text terms. Space-separated terms match any term by default. Use AND to require both terms, for example persondata AND behandling. Quote phrases with straight or typographic double quotes or guillemets. Use -term to exclude a word. See dklaw_list_reference with topic search_syntax. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
+        'Danish full text. With title or bill_status, use one word or one quoted phrase. Otherwise spaces match any term, AND requires both terms (persondata AND behandling) and -term excludes a word. Use straight or typographic double quotes or guillemets. See dklaw_list_reference with topic search_syntax. Parentheses, braces, brackets, exclamation marks, colons, carets, and backslashes are unsupported.',
+      ),
+    title: z
+      .string()
+      .trim()
+      .optional()
+      .describe(
+        'One Danish title word or one quoted phrase. A trailing * on a word passes through, but prefix expansion is unreliable. Activates advanced search.',
+      ),
+    bill_status: billStatusSchema
+      .optional()
+      .describe(
+        'Parliamentary case status. Combine with document_types ["lsfl"] for introduced bills. Other parliamentary documents can match too. Activates advanced search.',
       ),
     popular_title: z
       .string()
@@ -184,8 +186,10 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     },
   ],
   async handler(input, ctx) {
-    const query = input.query?.replace(/[“”„‟»«]/gu, '"') || undefined;
-    const popularTitle = input.popular_title || undefined;
+    const query = normalizeTerm(input.query);
+    const title = normalizeTerm(input.title);
+    const advanced = Boolean(title || input.bill_status);
+    const popularTitle = input.popular_title?.normalize('NFC') || undefined;
     const celex = input.celex?.replace(/^CELEX:\s*/iu, '').toUpperCase() || undefined;
     const { year_from: yearFrom, year_to: yearTo, classification, status, order, page } = input;
     const publishedFrom = input.published_from || undefined;
@@ -202,21 +206,46 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       );
     }
 
-    if (query && unsupportedSearchCharacters.test(query)) {
+    if (advanced) {
+      for (const [field, value] of [
+        ['title', title],
+        ['query', query],
+      ] as const) {
+        if (
+          value &&
+          (unsupportedSearchCharacters.test(value) || !validAdvancedTerm(value, field))
+        ) {
+          throw ctx.fail(
+            'invalid_filter',
+            `Advanced search does not support this ${field} syntax.`,
+            {
+              recovery: {
+                hint:
+                  parseCitation(value).identifier?.kind === 'bill'
+                    ? citationHint
+                    : 'Use one word or one quoted phrase in each field, or remove title and bill_status for ordinary query syntax. See dklaw_list_reference with topic search_syntax.',
+              },
+            },
+          );
+        }
+      }
+    } else if (query && unsupportedSearchCharacters.test(query)) {
       throw ctx.fail(
         'invalid_filter',
         'The search query contains punctuation Retsinformation does not support.',
         {
           recovery: {
-            hint: 'Remove unsupported punctuation and check the search_syntax topic in dklaw_list_reference.',
+            hint:
+              parseCitation(query).identifier?.kind === 'bill'
+                ? citationHint
+                : 'Remove unsupported punctuation and check the search_syntax topic in dklaw_list_reference.',
           },
         },
       );
-    }
-    if (query && hasInvalidSearchOperators(query)) {
+    } else if (query && hasInvalidSearchOperators(query)) {
       throw ctx.fail('invalid_filter', 'The search query contains a misplaced operator.', {
         recovery: {
-          hint: 'Put AND or OR between terms, attach a single + or - to a term, use -term instead of NOT, and remove a bare ~. See dklaw_list_reference with topic search_syntax.',
+          hint: 'Put AND or OR between terms, attach a single + or - to a term, and use -term instead of NOT. Remove a stray tilde (~) or finish its term. See dklaw_list_reference with topic search_syntax.',
         },
       });
     }
@@ -251,6 +280,8 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
         : resolveMinistry(input.ministry);
     const appliedFilters = {
       query,
+      title,
+      bill_status: input.bill_status,
       popular_title: popularTitle,
       document_types: input.document_types,
       document_type_ids: documentTypeIds,
@@ -265,17 +296,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       order,
     };
 
-    const params = new URLSearchParams();
-    if (query) params.set('t', query);
-    if (popularTitle) params.set('pttl', popularTitle);
-    for (const id of documentTypeIds ?? []) params.append('dt', String(id));
-    if (ministry) params.set('r', String(ministry.id));
-    if (celex) params.set('ce', celex);
-    if (yearFrom !== undefined) params.set('yl', String(yearFrom));
-    if (yearTo !== undefined) params.set('yh', String(yearTo));
-    if (publishedFrom) params.set('dl', `${publishedFrom}T00:00:00`);
-    if (status === 'current') params.set('h', 'false');
-    params.set('o', order === 'relevance' ? '60' : '80');
+    const params = advanced ? advancedSearch(appliedFilters) : ordinarySearch(appliedFilters);
 
     const result =
       documentTypeIds?.length === 0
@@ -301,7 +322,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
     }
     const citation = query ? parseCitation(query).identifier : null;
     if (citation && citation.kind !== 'title') {
-      notices.push('Resolve the citation directly with dklaw_lookup_citation.');
+      notices.push(citationHint);
     }
     const atWindowEnd = (page + 1) * limit >= searchWindowSize;
     if (atWindowEnd && result.total > searchWindowSize) {
@@ -317,7 +338,7 @@ export const searchDocumentsTool = tool('dklaw_search_documents', {
       limit,
       next_page: hasMore ? page + 1 : null,
       has_more: hasMore,
-      source,
+      source: advanced ? advancedSearchUrl : ordinarySearchUrl,
     };
   },
   format: ({ documents, source, ...pagination }) => [

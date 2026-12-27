@@ -18,7 +18,7 @@ export const graphPageInput = {
   document: z
     .string()
     .describe(
-      'Canonical ELI path or URL, accession number, dated Danish citation, or exact popular title.',
+      'Canonical ELI path or URL, accession number, dated or number/year Danish citation, bill session reference, Ombudsman citation, or exact popular title.',
     ),
   offset: z
     .int()

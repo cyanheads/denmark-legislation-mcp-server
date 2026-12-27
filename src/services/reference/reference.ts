@@ -77,6 +77,18 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
     ],
   },
   {
+    form: 'number_and_year',
+    grammar:
+      'Give the rule or decision type, its number and year. Use a slash, af or fra before the year. Choose a canonical ELI if several records match.',
+    examples: ['LBK 289/2024', 'lov nr. 502 af 2018', 'LOV nr 502 fra 2018'],
+  },
+  {
+    form: 'bill_session',
+    grammar:
+      'For an introduced bill, use the session and LSF number from short_name, including the letter for a split bill. A parliamentary year alone can span two sessions and return candidates.',
+    examples: ['2024/1 LSF 141', 'L 141 (2024-25)', '2022/2 LSF 30', '1995/1 LSF 267 A'],
+  },
+  {
     form: 'ombudsman_citation',
     grammar:
       'Send FOU for opinions, ISP for inspections, or EDP for own-initiative inquiries, followed by nr and the number as printed, {YYYY}.{number}, keeping its leading zeroes. It resolves to /eli/fob/{YYYY}/{number} only when that document has the cited type, follow-ups included.',
@@ -85,8 +97,13 @@ const identifiers: z.infer<typeof grammarSchema>[] = [
   {
     form: 'popular_title',
     grammar:
-      'Send the exact popular title used by the publisher. Citation lookup searches current texts first and includes historical texts only when no current title matches. To see both, search the exact popular_title with status all in dklaw_search_documents.',
-    examples: ['Databeskyttelsesloven', 'Retsplejeloven'],
+      'Send the exact popular title used by the publisher. Citation lookup searches current texts first and includes historical texts only when no current title matches. To see both, search the exact popular_title with status all in dklaw_search_documents. For a citation, put the address after the title or before i and the identifier. A genitive title before § is tried without its final s only after an exact title miss.',
+    examples: [
+      'Databeskyttelsesloven',
+      'Retsplejeloven',
+      'databeskyttelseslovens § 12',
+      '§ 12 i databeskyttelsesloven',
+    ],
   },
 ];
 const searchSyntax: z.infer<typeof grammarSchema>[] = [
@@ -110,8 +127,15 @@ const searchSyntax: z.infer<typeof grammarSchema>[] = [
   },
   {
     form: 'prefix',
-    grammar: 'Append * to match indexed words that start with the given prefix.',
+    grammar:
+      'In ordinary query searches without title or bill_status, append * to match indexed words that start with the given prefix.',
     examples: ['persondat*'],
+  },
+  {
+    form: 'advanced_search',
+    grammar:
+      'With title or bill_status, each of title and query takes one word or a double-quoted phrase. A trailing * on a title word does not guarantee prefix expansion. Remove both filters for Boolean queries. Parliamentary status also covers documents other than bills. For introduced bills, combine bill_status with document_types ["lsfl"].',
+    examples: ['gebyr*', '"behandling af persondata"'],
   },
 ];
 const provisions: z.infer<typeof grammarSchema>[] = [
@@ -124,8 +148,14 @@ const provisions: z.infer<typeof grammarSchema>[] = [
   {
     form: 'section_range',
     grammar:
-      'Start with §§ and the first and last sections of a range the source publishes as one element, usually repealed sections. Either bound can have a letter.',
-    examples: ['§§ 166-167', '§§ 745-745 b.'],
+      'Use § or §§ for a range the source publishes as one element. Either bound can have a letter. A pair joined by og covers only the two named sections. A grouped section or subsection returns the shared text for any member.',
+    examples: ['§§ 166-167', '§§ 745-745 b.', '§ 328-337.', '§§ 15 c og 15 d.'],
+  },
+  {
+    form: 'sentence',
+    grammar:
+      'End a section, subsection, item or letter address with a sentence qualifier. Citation lookup keeps it. The reader returns the containing unit without splitting or verifying individual sentences.',
+    examples: ['§ 12, stk. 1, 2. pkt.', '§ 2, 1. og 2. pkt.', '§ 2, 1.-3. pkt.'],
   },
   {
     form: 'chapter',

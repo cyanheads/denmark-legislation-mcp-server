@@ -129,6 +129,28 @@ it.each([
   'a ~ ~"b"',
   'a ~ ~b',
   'a ~ ~1',
+  'lov~ ~skat',
+  'lov ~ ~+ b',
+  'lov ~ ~- b',
+  'lov ~ ~++ b',
+  'lov ~ ~+""',
+  'lov ~ ~+"skat',
+  'lov ~ ~AND skat',
+  'lov ~ ~|',
+  'lov ~ ~~skat',
+  'lov~ ~~~+skat',
+  'lov ~ ~-skat',
+  'lov ~ ~+skat',
+  'lov ~ ~"skat',
+  'lov ~ ~"skat"',
+  'lov ~ ~""',
+  'lov~ ~""',
+  'lov~ skat',
+  'lov ~ skat',
+  'lov~1 ~',
+  'lov~ ~*',
+  'lov ~"',
+  '"lov~ ~ skat"',
   '"a ~ ~ b"',
   'a +~"b"',
   '-~"skat"',
@@ -147,6 +169,22 @@ it.each([
   expect(calls.map((url) => url.searchParams.get('t'))).toEqual([query]);
   expect(result.structuredContent).toMatchObject({ total: 0, applied_filters: { query } });
   expect(rendered(result).join('\n')).toContain(JSON.stringify(query));
+});
+
+it.each(['NFC', 'NFD'])('composes %s text and keeps popular-title quotes literal', async (form) => {
+  const calls = stubHttp(() => searchResponse([], 0, 25));
+  const input = {
+    query: '“våbenloven”'.normalize(form),
+    popular_title: '»Våbenloven«'.normalize(form),
+  };
+  const result = await runToolContract(searchDocumentsTool, input);
+  expect(calls[0]?.searchParams.get('t')).toBe('"våbenloven"');
+  expect(calls[0]?.searchParams.get('pttl')).toBe('»Våbenloven«');
+  expect(result.structuredContent).toMatchObject({
+    applied_filters: { query: '"våbenloven"', popular_title: '»Våbenloven«' },
+  });
+  expect(rendered(result).join('\n')).toContain(JSON.stringify('"våbenloven"'));
+  expect(rendered(result).join('\n')).toContain('»Våbenloven«');
 });
 
 it('keeps unexplained search failures retryable by the caller', async () => {
@@ -215,6 +253,35 @@ it.each([
   'a ~ ~',
   '~ "lov"',
   'a ~ ~ b',
+  'lov~ ~ skat',
+  'lov~ ~',
+  'lov~\u00a0~ skat',
+  'lov~\u0085~ skat',
+  'lov ~ ~+',
+  'lov ~ ~-',
+  'lov ~ ~"',
+  'lov~ ~“',
+  'lov~ ~+',
+  'lov~ ~-',
+  'lov ~ ~--',
+  'lov ~ ~--skat',
+  'lov ~ ~++"skat"',
+  'lov ~ ~+-skat',
+  'lov ~ ~-+skat',
+  'lov ~ ~+"',
+  'lov ~ ~-"',
+  'lov ~ ~&&',
+  'lov ~ ~||',
+  'lov~ ~+AND skat',
+  'lov~ ~NOT skat',
+  'lov ~ ~AND',
+  'lov ~ ~OR',
+  'lov ~ ~NOT',
+  'lov ~ ~+AND',
+  'lov ~ ~~',
+  'lov ~ ~~+',
+  'lov ~ ~~~',
+  'lov ~+',
   'a ~ ~ "b"',
   'a +~ b',
   'a -~ b',
@@ -227,6 +294,7 @@ it.each([
   expectFailure(result, JsonRpcErrorCode.ValidationError, 'invalid_filter', 'search_syntax');
   expect(rendered(result).join('\n')).toContain('dklaw_list_reference');
   if (query.includes('NOT')) expect(rendered(result).join('\n')).toContain('-term');
+  if (query.includes('~')) expect(rendered(result).join('\n')).toContain('stray tilde');
   expect(calls).toEqual([]);
 });
 

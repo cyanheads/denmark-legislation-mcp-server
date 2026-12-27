@@ -23,6 +23,7 @@ import {
   parseIdentifier,
 } from './identifier.js';
 import { type EliMetadata, metadata } from './metadata.js';
+import { matchesNumber, numberSearch } from './number-search.js';
 
 const notFoundGuidance =
   'Try Danish terms or an exact popular title in dklaw_search_documents, or check identifier forms in dklaw_list_reference.';
@@ -72,7 +73,7 @@ export const resolutionMissSchema = z
       .int()
       .nonnegative()
       .optional()
-      .describe('Exact number of popular-title matches from the source.'),
+      .describe('Exact number of popular-title or numbered citation matches.'),
   })
   .describe('Lookup miss and available recovery paths.');
 
@@ -124,18 +125,41 @@ async function anchor(
     if (!hit) throw sourceUnavailable('Retsinformation reported a title match without a document.');
     websiteDocument = documentSummarySchema.parse(hit);
     target = hit.eli_path;
+  } else if (!isRoutedIdentifier(identifier)) {
+    return { found: false, reason: 'not_found', guidance: notFoundGuidance };
+  } else if ('year' in identifier) {
+    const candidates = await numberSearch(identifier, request);
+    const [hit] = candidates;
+    if (!hit) return { found: false, reason: 'not_found', guidance: notFoundGuidance };
+    if (candidates.length > 1)
+      return {
+        found: false,
+        reason: 'ambiguous',
+        guidance: ambiguityGuidance,
+        candidates,
+        candidate_total: candidates.length,
+      };
+    websiteDocument = hit;
+    target = hit.eli_path;
   } else {
-    if (!isRoutedIdentifier(identifier))
-      return { found: false, reason: 'not_found', guidance: notFoundGuidance };
     target = identifier;
   }
   const graph = await load(target, request);
   if (!graph) {
     if (websiteDocument)
       throw sourceUnavailable(
-        'Retsinformation could not resolve the document from its exact title result.',
+        'Retsinformation could not resolve the document from its search result.',
       );
     return { found: false, reason: 'not_found', guidance: notFoundGuidance };
+  }
+  if ('year' in identifier) {
+    if (
+      !graph.number ||
+      !matchesNumber(identifier, graph.document) ||
+      graph.number !== identifier.number ||
+      (identifier.kind === 'bill' && graph.document.short_name !== websiteDocument?.short_name)
+    )
+      throw sourceUnavailable('Retsinformation returned inconsistent numbered document metadata.');
   }
   return {
     found: true,
@@ -284,6 +308,26 @@ export function parseCitation(citation: string) {
   const section = citation.indexOf('§');
   if (section < 0) return { identifier: parseIdentifier(citation) };
   const provision = normalizeProvisionAddress(citation.slice(section));
+  if (!provision && !citation.slice(0, section).trim()) {
+    // An address can contain at most two standalone i letters (suffix and litra, or two endpoints).
+    // Prefer the longest valid address. Leave every subsequent i in the title untouched.
+    let split: { provision: string; start: number } | undefined;
+    let count = 0;
+    for (const separator of citation.matchAll(/[\s,]i(?=\s)/gi)) {
+      const address = citation
+        .slice(0, separator.index + 1)
+        .trimEnd()
+        .replace(/,$/, '');
+      const normalized = normalizeProvisionAddress(address);
+      if (normalized) split = { provision: normalized, start: separator.index + 2 };
+      if (++count === 3) break;
+    }
+    if (split)
+      return {
+        identifier: parseIdentifier(citation.slice(split.start)),
+        provision: split.provision,
+      };
+  }
   if (!provision) return { identifier: null };
   return {
     identifier: parseIdentifier(citation.slice(0, section).trimEnd().replace(/,$/, '')),
@@ -340,23 +384,40 @@ export function lookupCitations(
     };
   }
 
+  function read(identifier: Identifier) {
+    const key =
+      identifier.kind === 'title'
+        ? `title:${identifier.title.toLocaleLowerCase('da')}`
+        : 'year' in identifier
+          ? JSON.stringify(identifier)
+          : readKey(identifier);
+    let pending = reads.get(key);
+    if (!pending) {
+      pending = lookup(identifier);
+      reads.set(key, pending);
+    }
+    return pending;
+  }
+
   return Promise.all(
     citations.map(async (citation) => {
       const { identifier, provision } = parseCitation(citation);
       const item = { citation, ...(provision && { provision }) };
       if (!identifier)
         return { ...item, found: false, reason: 'invalid_identifier', guidance: invalidGuidance };
-      const key =
-        identifier.kind === 'title'
-          ? `title:${identifier.title.toLocaleLowerCase('da')}`
-          : readKey(identifier);
-      let pending = reads.get(key);
-      if (!pending) {
-        pending = lookup(identifier);
-        reads.set(key, pending);
-      }
       try {
-        const result = await pending;
+        let result = await read(identifier);
+        if (
+          !result.found &&
+          result.reason === 'not_found' &&
+          identifier.kind === 'title' &&
+          provision &&
+          !citation.trimStart().startsWith('§') &&
+          /s$/i.test(identifier.title)
+        ) {
+          const base = parseIdentifier(identifier.title.slice(0, -1));
+          if (base?.kind === 'title') result = await read(base);
+        }
         if (!result.found) return { ...result, ...item };
         const { matched, hops, ...publicFields } = result;
         return {
