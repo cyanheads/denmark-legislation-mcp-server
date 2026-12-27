@@ -16,6 +16,7 @@ import {
   parseEli,
   parseIdentifier,
 } from './identifier.js';
+import { metadataText } from './metadata-text.js';
 
 const ontology = 'http://data.europa.eu/eli/ontology#';
 const supportedMedia = ['xml', 'html', 'pdf'] as const;
@@ -188,7 +189,7 @@ export async function metadata(
       : 'kind' in identifier
         ? identifier
         : parseIdentifier(identifier.eli_path);
-  if (!parsed || parsed.kind === 'title')
+  if (!parsed || !('path' in parsed))
     throw validationError('Use a supported Retsinformation ELI or accession.', {
       reason: 'invalid_identifier',
     });
@@ -245,15 +246,15 @@ function normalizeMetadata(raw: unknown, parsed: ExplicitIdentifier): EliMetadat
     const targets = relationTargets(resource, relation);
     if (targets !== undefined) relations[relation] = targets;
   }
-  const signatories = values(resource, 'countersigned_by');
+  const signatories = values(resource, 'countersigned_by')?.map(metadataText);
   const celex = values(resource, 'id_celex');
   return {
     document: {
       ...eli,
       ...(accession !== undefined && { accession }),
-      ...(title !== undefined && { title }),
-      ...(popularTitle !== undefined && { popular_title: popularTitle }),
-      ...(shortName !== undefined && { short_name: shortName }),
+      ...(title !== undefined && { title: metadataText(title) }),
+      ...(popularTitle !== undefined && { popular_title: metadataText(popularTitle) }),
+      ...(shortName !== undefined && { short_name: metadataText(shortName) }),
       ...(code !== undefined && {
         type: { code, ...(type && { id: type.id, name: type.name }) },
       }),

@@ -3,6 +3,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, expect, it } from 'vitest';
 import { getDocumentTool } from '@/mcp-server/tools/definitions/get-document.tool.js';
+import { getProvisionsTool } from '@/mcp-server/tools/definitions/get-provisions.tool.js';
 import { getRelationsTool } from '@/mcp-server/tools/definitions/get-relations.tool.js';
 import { lookupCitationTool } from '@/mcp-server/tools/definitions/lookup-citation.tool.js';
 import { invalidateSource } from '@/services/retsinformation-http/source.js';
@@ -19,6 +20,58 @@ const body = '<DokumentIndhold><Linea><Char>Lovtekst</Char></Linea></DokumentInd
 
 beforeEach(invalidateSource);
 
+it.each([true, false])(
+  'normalizes only published titles and signatures, respecting ELI title precedence (%s)',
+  async (withTitle) => {
+    const expression = `${origin + act}/dan`;
+    publisher({
+      [`${act}.json`]: Response.json([
+        {
+          '@id': origin + act,
+          '@type': [`${ontology}LegalResource`],
+          [`${ontology}id_local`]: [{ '@value': actAccession }],
+          [`${ontology}is_realized_by`]: [{ '@value': expression }],
+          [`${ontology}countersigned_by`]: [{ '@value': 'P.M.V.\\n Søren\\nKontorchef' }],
+        },
+        {
+          '@id': expression,
+          '@type': [`${ontology}LegalExpression`],
+          ...(withTitle && {
+            [`${ontology}title`]: [{ '@value': 'Andre love  \\n\t(Ændringer)' }],
+          }),
+          [`${ontology}title_short`]: [{ '@value': 'Kort\\nnavn' }],
+          [`${ontology}title_alternative`]: [{ '@value': 'A\\B  C' }],
+        },
+      ]),
+      [`/api/document${act}`]: websiteDocument(actAccession, { editorialNotes: [] }),
+      [`${act}/xml`]: new Response(
+        `<Dokument><Meta><AccessionNumber>${actAccession}</AccessionNumber><DocumentType>LOV</DocumentType><DocumentTitle>XML\\n titel</DocumentTitle>${withTitle ? '<Signature>XML \\n  navn</Signature>' : ''}<Change id="one"/><Ref_Text REFid="one">Lov\\n (Tillæg)</Ref_Text></Meta><Linea>\\n\nTekst</Linea></Dokument>`,
+        { headers: { 'content-type': 'application/xml' } },
+      ),
+    });
+    const expected = {
+      document: {
+        title: withTitle ? 'Andre love (Ændringer)' : 'XML titel',
+        short_name: 'Kort navn',
+        popular_title: 'A\\B  C',
+      },
+      pending_amendments: [{ title: 'Lov (Tillæg)' }],
+    };
+    expect(output(await runToolContract(getDocumentTool, { document: act }))).toMatchObject({
+      ...expected,
+      metadata: { signatories: [withTitle ? 'XML navn' : 'P.M.V. Søren Kontorchef'] },
+    });
+    expect(output(await runToolContract(getProvisionsTool, { document: act }))).toMatchObject({
+      ...expected,
+      results: [{ text: '\\n\nTekst' }],
+    });
+    if (withTitle)
+      expect(output(await runToolContract(lookupCitationTool, { citations: [act] }))).toMatchObject(
+        { results: [{ document: expected.document }] },
+      );
+  },
+);
+
 function commencementRecord(href = origin + order) {
   return Response.json([
     {
@@ -34,6 +87,10 @@ it('deduplicates alternate encodings, exposes the order and reconciles an XML ac
   publisher({
     [`${act}.json`]: commencementRecord(),
     [`${act}/xml`]: lexDania(actAccession, body),
+    [`/api/document${act}`]: websiteDocument(actAccession, { editorialNotes: [] }),
+    [`/api/document${consolidation}`]: websiteDocument(consolidationAccession, {
+      editorialNotes: [],
+    }),
     '/api/document/241483/references/1': new Response(null, { status: 404 }),
     [`${order}.json`]: eli(order, 'BEKI'),
     [`${consolidation}.json`]: eli(
@@ -132,6 +189,7 @@ it('uses the XML signing date when the ELI signing date is a placeholder', async
         [`${ontology}date_document`]: [{ '@value': '01-01-0001 00:00:00' }],
       },
     ]),
+    [`/api/document${act}`]: websiteDocument(actAccession, { editorialNotes: [] }),
     [`${act}/xml`]: new Response(
       `<Dokument SchemaLocation="LexDania.xsd"><Meta><AccessionNumber>${actAccession}</AccessionNumber><DiesSigni>2025-12-30</DiesSigni></Meta>${body}</Dokument>`,
       { headers: { 'content-type': 'application/xml' } },
@@ -188,6 +246,7 @@ it.each([true, false, null, 'empty'] as const)(
         originalAccession,
       ),
       [`${original}/xml`]: lexDania(originalAccession, body),
+      [`/api/document${original}`]: websiteDocument(originalAccession, { editorialNotes: [] }),
       [`${replacement}.json`]: eli(
         replacement,
         'LBKH',

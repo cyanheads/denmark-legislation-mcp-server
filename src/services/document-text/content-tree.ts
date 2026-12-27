@@ -4,6 +4,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { eliOrigin } from '../eli/identifier.js';
 
 /** One footnote and its source marker. */
 export interface Footnote {
@@ -16,6 +17,16 @@ export interface Attachment {
   kind: 'link' | 'image';
   label?: string;
   url: string;
+}
+
+const imageKind = /^(img|image|illustration|billede)$/i;
+
+/** Resolve only the image references whose base the publisher supplies. */
+export function attachmentUrl(kind: string, url: string, documentId?: number): string {
+  if (!imageKind.test(kind)) return url;
+  if (url.startsWith('/') && !url.startsWith('//')) return `${eliOrigin}${url}`;
+  if (!documentId || /^[#?]|[/:\\]/.test(url)) return url;
+  return `${eliOrigin}/image.aspx?id=${documentId}&img=${encodeURIComponent(url)}`;
 }
 
 export interface ContentNode {
@@ -168,7 +179,7 @@ export function buildContentTree(
         start: location.start,
         end: position,
         value: {
-          kind: /^(img|image|illustration|billede)$/i.test(node.kind) ? 'image' : 'link',
+          kind: imageKind.test(node.kind) ? 'image' : 'link',
           url: node.link.url,
           ...(label && { label }),
         },

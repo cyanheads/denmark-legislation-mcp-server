@@ -5,7 +5,13 @@
 
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { type DefaultTreeAdapterTypes, parse } from 'parse5';
-import { buildContentTree, type ContentNode, type ContentTree } from './content-tree.js';
+import {
+  attachmentUrl,
+  buildContentTree,
+  type ContentNode,
+  type ContentTree,
+} from './content-tree.js';
+import { cleanText, exponent, superscript } from './inline-text.js';
 
 const htmlBlocks = new Set([
   'address',
@@ -48,12 +54,12 @@ const skippedTags = new Set(['head', 'script', 'style', 'template']);
 
 function convert(
   child: DefaultTreeAdapterTypes.ChildNode,
-  preformatted = false,
+  { preformatted = false, raised = false, note = false } = {},
 ): ContentNode | string | undefined {
   if (!('tagName' in child)) {
     if (!('value' in child)) return undefined;
-    if (preformatted) return child.value;
-    return child.value.replace(/[\t\n\r\f ]+/g, ' ');
+    const cleaned = cleanText(child.value);
+    return preformatted ? cleaned : cleaned.replace(/[\t\n\r\f ]+/g, ' ');
   }
   const { tagName } = child;
   const attributes = new Map(child.attrs.map(({ name, value }) => [name, value]));
@@ -61,12 +67,23 @@ function convert(
     return undefined;
   if (tagName === 'br') return '\n';
   const pre = preformatted || tagName === 'pre';
+  const style = attributes.get('class');
+  const power = raised || tagName === 'sup' || superscript(style);
+  // A TabelFod paragraph starts with a raised note key, followed by ordinary prose.
+  const marker =
+    style === 'TabelFod'
+      ? child.childNodes.find((node) => 'tagName' in node || ('value' in node && node.value.trim()))
+      : undefined;
   const content = child.childNodes.flatMap((node) => {
-    const converted = convert(node, pre);
+    const converted = convert(node, {
+      preformatted: pre,
+      raised: power,
+      note: note || tagName === 'a' || node === marker,
+    });
     return converted === undefined ? [] : [converted];
   });
   const children = content.filter((node, index) => {
-    if (node !== ' ' || pre) return true;
+    if (node !== ' ' || pre || power) return true;
     const left = content[index - 1];
     const right = content[index + 1];
     return (
@@ -91,10 +108,10 @@ function convert(
   if (alt && !url) children.push(alt);
   return {
     kind: tagName,
-    children,
+    children: power && !raised && !note ? exponent(children) : children,
     ...(htmlBlocks.has(tagName) && { block: true }),
     ...(prefix && { prefix }),
-    ...(url && { link: { url, ...(alt && { alt }) } }),
+    ...(url && { link: { url: attachmentUrl(tagName, url), ...(alt && { alt }) } }),
   };
 }
 

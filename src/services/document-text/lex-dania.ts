@@ -6,7 +6,14 @@
 import { serializationError } from '@cyanheads/mcp-ts-core/errors';
 import { XMLParser } from 'fast-xml-parser';
 import { SyntaxValidator } from 'fast-xml-validator';
-import { buildContentTree, type ContentNode, type ContentTree } from './content-tree.js';
+import { metadataText } from '../eli/metadata-text.js';
+import {
+  attachmentUrl,
+  buildContentTree,
+  type ContentNode,
+  type ContentTree,
+} from './content-tree.js';
+import { cleanText, exponent, superscript } from './inline-text.js';
 
 type XmlNode = { kind: string; attributes: Map<string, string>; children: (XmlNode | string)[] };
 
@@ -94,11 +101,11 @@ function readOrdered(input: unknown): (XmlNode | string)[] {
     for (const [name, value] of Object.entries(entry)) {
       if (name === ':@' || name.startsWith('?')) continue;
       if (name === '#text' && typeof value === 'string') {
-        nodes.push(decodeXml(value).replace(/[\u00ad\u200c]/g, ''));
+        nodes.push(cleanText(decodeXml(value)));
         continue;
       }
       if (name === '#cdata' && Array.isArray(value) && typeof value[0]?.['#text'] === 'string') {
-        nodes.push(value[0]['#text'].replace(/[\u00ad\u200c]/g, ''));
+        nodes.push(cleanText(value[0]['#text']));
         continue;
       }
       const attributes = new Map<string, string>();
@@ -138,7 +145,6 @@ function readMetadata(meta: XmlNode): XmlMetadata {
   const fields = {
     accession: 'AccessionNumber',
     document_type: 'DocumentType',
-    title: 'DocumentTitle',
     signed_on: 'DiesSigni',
     published_on: 'DiesEdicti',
     status: 'Status',
@@ -158,6 +164,8 @@ function readMetadata(meta: XmlNode): XmlMetadata {
     spokespeople: 'SpokesmenDuringFirstReading',
   };
   const metadata: XmlMetadata = {};
+  const title = fieldText(meta, 'DocumentTitle');
+  if (title) metadata.title = metadataText(title);
   for (const [key, element] of Object.entries(fields)) {
     const value = fieldText(meta, element);
     if (value) Object.assign(metadata, { [key]: value });
@@ -171,7 +179,7 @@ function readMetadata(meta: XmlNode): XmlMetadata {
   const id = fieldText(meta, 'UniqueDocumentId');
   if (id && /^\d+$/.test(id) && Number.isSafeInteger(Number(id))) metadata.website_id = Number(id);
   const signatories = elements(meta, 'Signature')
-    .map((node) => textOf(node).trim())
+    .map((node) => metadataText(textOf(node).trim()))
     .filter(Boolean);
   if (signatories.length) metadata.signatories = signatories;
   const celex = elements(meta, 'EuReferences')
@@ -201,12 +209,17 @@ function readChanges(meta: XmlNode, documentType: string | undefined): XmlChange
     if (!value) continue;
     if (node.kind === 'Ref_Accn') change.accession = value;
     if (node.kind === 'Ref_Af') change.signed_on = value;
-    if (node.kind === 'Ref_Text') change.title = value;
+    if (node.kind === 'Ref_Text') change.title = metadataText(value);
   }
   return [...references.values()].filter((change) => Object.keys(change).length > 0);
 }
 
-function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): ContentNode {
+function convert(
+  node: XmlNode,
+  noteIds: Map<string, number>,
+  documentId: number | undefined,
+  indent = '',
+): ContentNode {
   const label = fieldText(node, 'Explicatus');
   const titleNode = elements(node, 'Rubrica')[0];
   const title = titleNode?.children
@@ -229,6 +242,8 @@ function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): Cont
   const refId = node.attributes.get('REFid') ?? node.attributes.get('refId');
   const noteId = node.kind === 'Nota' && id ? noteIds.get(id) : undefined;
   const noteRef = refId ? noteIds.get(refId) : undefined;
+  const power =
+    node.kind === 'Char' && noteRef === undefined && superscript(node.attributes.get('formaChar'));
   const children: (ContentNode | string)[] = [];
   for (const child of node.children) {
     if (typeof child === 'string') {
@@ -238,7 +253,7 @@ function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): Cont
       )
         children.push(child);
     } else if (!skippedKinds.has(child.kind.toLowerCase())) {
-      children.push(convert(child, noteIds, lineIndent));
+      children.push(convert(child, noteIds, documentId, lineIndent));
     }
   }
   const kind = node.kind;
@@ -252,7 +267,8 @@ function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): Cont
   if (alt && !url) children.push(alt);
   return {
     kind,
-    children,
+    children:
+      power && children.every((child) => typeof child === 'string') ? exponent(children) : children,
     ...(!inlineKinds.has(kind) && { block: true }),
     ...(kind === 'Nota' && { prefix: '[Note ', suffix: ']' }),
     ...(noteId !== undefined && { noteId }),
@@ -262,7 +278,7 @@ function convert(node: XmlNode, noteIds: Map<string, number>, indent = ''): Cont
     ...(title && { title }),
     ...(localId && { localId }),
     ...(listStyle && { listStyle }),
-    ...(url && { link: { url, ...(alt && { alt }) } }),
+    ...(url && { link: { url: attachmentUrl(kind, url, documentId), ...(alt && { alt }) } }),
   };
 }
 
@@ -316,7 +332,9 @@ export function parseLexDania(xml: string, canonicalEli: string): ParsedLexDania
   body.forEach(indexNotes);
   const tree = buildContentTree('lex_dania', canonicalEli, {
     kind: 'body',
-    children: body.map((node) => (typeof node === 'string' ? node : convert(node, noteIds))),
+    children: body.map((node) =>
+      typeof node === 'string' ? node : convert(node, noteIds, metadata.website_id),
+    ),
   });
   const titleKinds = new Set(['TitelGruppe', 'DokumentHoved']);
   if (
